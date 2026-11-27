@@ -350,11 +350,12 @@ def test_offline_airgap_max_steps_rigorous_lock_and_sandboxed_python(tmp_path: P
     if sbx_mode != "app_only":
         py_out, py_err = tools_trusted.run_command("python3 -c 'print(2 + 2)'")
         assert py_err is False and "4" in py_out
-        # Dangerous/network inline python, flag-prefixed -m modules, and permissions.json edits are NOT auto-allowed!
+        # Structural boundaries (shell chaining, unsafe -m modules, .env/permissions.json access) are NOT auto-allowed!
         for bad_py in (
-            "python3 -c 'import urllib.request'",
+            "python3 -c 'print(1)' && echo hi",
             "python3 -B -m ensurepip",
             "python3 -I -m pydoc -p 1234",
+            "python3 -c 'open(\".env\").read()'",
             "python3 -c 'open(\"permissions.json\", \"w\").write(\"{}\")'",
         ):
             bad_out, bad_err = tools_trusted.run_command(bad_py)

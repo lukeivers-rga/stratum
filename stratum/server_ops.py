@@ -368,7 +368,11 @@ class _ServerOpsMixin:
 
         scar_store = ScarStore(self.scars_path) if self.scars_path.is_file() else None
         surface_block = _render_runtime_surface_block(self.workspace_root.name, offline=self.effective_offline())
-        taste_block = self.taste_profile.render_zone_a_block() if pack.slug == "ui_repellor" else ""
+        taste_block = (
+            self.taste_profile.render_zone_a_block()
+            if (pack.slug == "ui_repellor" and self.taste_profile.is_configured())
+            else ""
+        )
         domain_stack_file, domain_stack_block = _load_workspace_domain_stack(self.workspace_root)
         extra_zone_a = "\n\n".join(p for p in (surface_block, taste_block, domain_stack_block) if p and p.strip())
         mounts_key = mounts_fingerprint(self.workspace_registry.get_mounts(self.workspace_root))
@@ -477,8 +481,8 @@ class _ServerOpsMixin:
             bridge_md = eng.build_cross_topic_bridge(active_tid)
             thread_metrics = eng.metrics()
             pinned = list(eng.pinned_constraints)
-            taste_dict = self.taste_profile.to_dict()
-            taste_zone_a = self.taste_profile.render_zone_a_block()
+            taste_on = self.taste_profile.is_configured()
+            taste_dict, taste_zone_a = {**self.taste_profile.to_dict(), "enabled": taste_on}, (self.taste_profile.render_zone_a_block() if taste_on else "")
             last_turn = dict(self.last_turn_metrics)
             profile_dict = self.profile_stack.to_dict()
             recent_timings = eng.load_recent_timings(limit=20)

@@ -338,6 +338,7 @@ class AgentLoopRunner:
         final_text = ""
         halt_reason = "max_steps"
         truncated = False
+        max_tokens_recoveries = 0
         gate_results: list[SkillGateResult] = []
         had_gate_repair = False
 
@@ -371,6 +372,13 @@ class AgentLoopRunner:
                 texts = [extract_text_from_content(st.get("content")) for st in resp.steps if st.get("type") == "model_output"]
                 final_text = "\n".join(t for t in texts if t).strip()
                 if str(resp.status or "").strip().lower() == "max_tokens":
+                    if not final_text and max_tokens_recoveries < 2 and step_num < self.max_steps:
+                        max_tokens_recoveries += 1
+                        self.controller.append_user_step(
+                            "[Continuation]: Your previous thinking step reached the decode token limit before emitting a tool call or visible answer. "
+                            "Continue from your thought state and emit your next tool call or concise answer now."
+                        )
+                        continue
                     truncated, halt_reason = True, "max_tokens"
                     break
                 gate_results = self._run_skill_gates(final_text)

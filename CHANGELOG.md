@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Gemini 4 Long-Decode Continuation, Prefix Stability, Offline Sandboxed `python3 -c` & Default Taste Cleanup (`stratum/engine.py`, `folding.py`, `server_preview.py`, `server_streams.py`, `tools_exec.py`, `command_classifier.py`, `approvals.py`, `taste.py`, `server_runtime.py`, `http_routes.py`, `tests/test_live_bugfix_sprint.py`):**
+  - Defaulted `max_output_tokens = 262144` for `high`/`xhigh` thinking in `build_create_kwargs`, normalized terminal `requires_continuation` to `"max_tokens"`, fixed `accumulate_stream_events` to preserve all hops' steps and sum `TokenUsage` across multi-hop `automatic_continuation` streams, added up to 2 `[Continuation]:` recovery nudges in `AgentLoopRunner` on pure thinking-exhaustion `max_tokens` (preserving thought signatures), and wired honest SSE `gate` reporting (`evaluate_turn_gate`, never reporting `"Checks passed"` on truncated/empty/failed halts).
+  - Echoed opaque `{"type": "thought", "signature": sig}` on outbound Gemini wire requests without mutating stored steps (`_prepare_gemini_wire_steps`) and locked Call 1 -> Call 2 -> Call 3 prefix KV-cache byte-stability.
+  - Auto-allowed `python3 -c "..."` alongside `python3 script.py` strictly when all 4 offline kernel-sandbox locks hold (`allow_sandboxed_python`, `project_trusted`, `disable_web_search`, real `os_seatbelt`/`os_bwrap`, no shell operators, no outside-workspace path args, Tier-3 hard-floor intact), skipped inline `-c` code strings during outside-workspace path scanning only before `-m`/`--`/first positional script path, and separated `APPROVAL_TIMED_OUT:` (`timed_out=True`, `approval_timed_out` audit) from explicit `APPROVAL_DENIED_BY_USER:`.
+  - Stopped auto-seeding default `editorial-studio` taste rules into unconfigured workspaces (`TasteProfile(name="none")`, `enabled: False`, `zone_a_block: ""` across `/api/state`, `GET /api/taste`, `POST /api/taste`, and `compile_active_stack`; deleted dead `_default_taste_profile()`).
+
 ## [1.0.0] - 2026-11-27 (Stratum v1.0 OSS Release: Full Rename, Multimodal Intake, Counterweights, Real-Physics & Ideal Memory)
 
 ### Added

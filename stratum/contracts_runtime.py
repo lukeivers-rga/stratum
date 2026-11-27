@@ -240,6 +240,7 @@ class ApprovalDecision:
     note: str = ""
     pattern: str = ""
     approval_nonce: str = ""
+    timed_out: bool = False
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,7 @@ from stratum.providers import (
 )
 from stratum.secrets import detect_storage_backend, load_api_key_with_source, store_api_key
 from stratum.security import is_within as _is_within
-from stratum.taste import TasteProfile, compile_editorial_feedback
+from stratum.taste import TasteProfile
 from stratum.tools import PLAN_ONLY_TOOL_NAMES, SearchBackendFn, WorkspaceTools, make_gemini_search_sidecar
 
 logger = logging.getLogger(__name__)
@@ -136,16 +136,6 @@ def _write_runtime_token_file(port: int, token: str) -> Path:
     return tok_path
 
 
-def _default_taste_profile() -> TasteProfile:
-    profile = TasteProfile(name="editorial-studio")
-    compile_editorial_feedback(
-        profile,
-        "Love editorial serif headings, tabular monospace figures, hairline rules, "
-        "and warm paper surfaces; ban purple gradients, excessive drop shadows, and SaaS buzzwords.",
-    )
-    return profile
-
-
 def _read_json_file(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
@@ -224,8 +214,8 @@ class _ServerRuntimeMixin:
             try:
                 return TasteProfile.load(self.taste_path)
             except (OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
-                logger.warning("Falling back to default TasteProfile: %s", exc)
-        return _default_taste_profile()
+                logger.warning("Falling back to unconfigured TasteProfile: %s", exc)
+        return TasteProfile(name="none")
 
     def save_taste_profile(self) -> None:
         self.taste_profile.save(self.taste_path)

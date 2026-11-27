@@ -147,6 +147,9 @@ class _ToolsExecMixin:
         )
         dec = self.approval_gate.request_approval(req, on_event=self.on_event, cancel_token=self.cancel_token)
         if dec.decision == "deny":
+            if getattr(dec, "timed_out", False):
+                note = dec.note.strip() or "Approval request timed out without a response."
+                return f"APPROVAL_TIMED_OUT: {note} No explicit user denial was recorded."
             return f"APPROVAL_DENIED_BY_USER: {dec.note.strip() or 'User declined external artifact inspection.'}"
         return None
 
@@ -213,6 +216,9 @@ class _ToolsExecMixin:
         )
         dec = self.approval_gate.request_approval(req, on_event=self.on_event, cancel_token=self.cancel_token)
         if dec.decision == "deny":
+            if getattr(dec, "timed_out", False):
+                note = dec.note.strip() or f"Approval request for {srv}.{tname} timed out without a response."
+                return f"APPROVAL_TIMED_OUT: {note} No explicit user denial was recorded."
             note = dec.note.strip() or f"User declined external MCP call {srv}.{tname}."
             self.denied_notes.append(note)
             return f"APPROVAL_DENIED_BY_USER: {note} Do not retry this MCP call without user direction."
@@ -305,21 +311,26 @@ class _ToolsExecMixin:
     @staticmethod
     def _python_args_safe_for_offline_sandbox(args: list[str]) -> bool:
         safe_mods = frozenset({"pytest", "unittest", "py_compile", "compileall"})
-        for idx, tok in enumerate(args):
+        safe_short_flags = frozenset({"-B", "-E", "-I", "-O", "-OO", "-P", "-S", "-s", "-u", "-q", "-v"})
+        idx = 0
+        while idx < len(args):
+            tok = args[idx]
             if tok == "-c":
-                break
+                return idx + 1 < len(args) and bool(args[idx + 1].strip())
             if tok == "-m":
-                if idx + 1 >= len(args) or args[idx + 1] not in safe_mods:
-                    return False
-            elif tok.startswith("-m") and len(tok) > 2:
-                if tok[2:] not in safe_mods:
-                    return False
-            elif tok.startswith("-") and not tok.startswith("--") and "m" in tok[1:]:
+                return idx + 1 < len(args) and args[idx + 1] in safe_mods
+            if tok.startswith("-m") and len(tok) > 2:
+                return tok[2:] in safe_mods
+            if tok.startswith("-"):
+                if tok in safe_short_flags:
+                    idx += 1
+                    continue
                 return False
-        return True
+            return True
+        return False
 
     def _is_auto_allowed_sandboxed_python(self, cls: Any, command: str, pol: EffectivePolicy, tainted_ext: bool) -> bool:
-        """Honor narrowly scoped `allow_sandboxed_python` ONLY under offline OS sandbox + project trust."""
+        """Honor narrowly scoped `allow_sandboxed_python` ONLY under offline kernel OS sandbox + project trust."""
         if not (pol.allow_sandboxed_python and pol.project_trusted and self.enable_os_sandbox):
             return False
         if tainted_ext or pol.force_ask_all_commands or cls.has_shell_operators or cls.outside_workspace:
@@ -335,13 +346,13 @@ class _ToolsExecMixin:
         args = list(cls.argv[1:])
         if not args or not self._python_args_safe_for_offline_sandbox(args):
             return False
-        low_cmd = (command or "").lower()
-        blocked_cues = (
-            "urllib", "socket", "http.client", "http.server", "requests", "httpx",
-            "webbrowser", "subprocess", "os.system", "os.popen", "shutil.rmtree",
-            "pip ", "pip3", ".git", ".env", "permissions.json", "keychain", "/etc/", "~/.ssh",
+        low_cmd = (command or "").lower().replace("\\", "/")
+        hard_floor_cues = (
+            "/.ssh", "~/.ssh", ".ssh/", "/.aws", "~/.aws", "/.gnupg", "~/.gnupg",
+            "/etc/passwd", "/etc/shadow", "keychain", ".config/stratum", ".config/stack-harness",
+            "secrets.json", "secrets.dpapi.json", "permissions.json", ".git", ".env",
         )
-        return not any(cue in low_cmd for cue in blocked_cues)
+        return not any(cue in low_cmd for cue in hard_floor_cues)
 
     def _check_policy_command_rules(self, cls: Any, command: str) -> tuple[str | None, int, bool]:
         """Evaluate global/project deny/allow rules before session or tier-0 auto-run."""
@@ -399,6 +410,10 @@ class _ToolsExecMixin:
             )
             dec = self.approval_gate.request_approval(req, argv=cls.argv, on_event=self.on_event, cancel_token=self.cancel_token)
             if dec.decision == "deny":
+                if getattr(dec, "timed_out", False):
+                    note = dec.note.strip() or "Approval request timed out without a response."
+                    self._record_cmd_audit(command, str(work_dir), eff_tier, "approval_timed_out")
+                    return f"APPROVAL_TIMED_OUT: {note} No explicit user denial was recorded.", True
                 note = dec.note.strip() or "User declined execution."
                 self.denied_notes.append(note)
                 self._record_cmd_audit(command, str(work_dir), eff_tier, "denied_by_user")
@@ -488,6 +503,9 @@ class _ToolsExecMixin:
         )
         dec = self.approval_gate.request_approval(req, argv=argv, on_event=self.on_event, cancel_token=self.cancel_token)
         if dec.decision == "deny":
+            if getattr(dec, "timed_out", False):
+                note = dec.note.strip() or "Approval request timed out without a response."
+                return f"APPROVAL_TIMED_OUT: {note} No explicit user denial was recorded."
             note = dec.note.strip() or "User declined test execution."
             self.denied_notes.append(note)
             return f"APPROVAL_DENIED_BY_USER: {note}"

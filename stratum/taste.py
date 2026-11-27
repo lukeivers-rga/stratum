@@ -174,6 +174,17 @@ class TasteProfile:
     repellors: list[RepellorRule] = field(default_factory=list)
     revision_history: list[TasteRevision] = field(default_factory=list)
 
+    def is_configured(self) -> bool:
+        """Return True iff explicit taste attractors or repellors are configured."""
+        return bool(
+            self.typography
+            or self.palette_tokens
+            or self.spacing_grid_grammar
+            or self.component_dna
+            or self.attractor_checks
+            or self.repellors
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,

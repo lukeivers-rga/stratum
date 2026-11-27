@@ -47,7 +47,6 @@ from stratum.server_runtime import (
     _TURN_REMEMBER_RE,
     _TURN_ROLLBACK_RE,
     _TURN_SPLIT_RE,
-    _default_taste_profile,
     _package_version,
 )
 from stratum.server_streams import (
@@ -57,7 +56,7 @@ from stratum.server_streams import (
     _handle_second_opinion_stream,
 )
 from stratum.skills import SkillPack, lint_skills
-from stratum.taste import compile_editorial_feedback
+from stratum.taste import TasteProfile, compile_editorial_feedback
 from stratum.terrain import compile_terrain_map
 
 logger = logging.getLogger(__name__)
@@ -176,8 +175,9 @@ def _handle_taste_post(runtime: HarnessServerState, body: dict[str, Any]) -> dic
     with runtime.state_lock:
         revision_dict: dict[str, Any] | None = None
         if action == "reset":
-            runtime.taste_profile = _default_taste_profile()
-            runtime.save_taste_profile()
+            runtime.taste_profile = TasteProfile(name="none")
+            if runtime.taste_path.is_file():
+                runtime.taste_path.unlink()
         elif action == "remove_repellor":
             rid = str(body.get("rule_id") or "").strip()
             runtime.taste_profile.repellors = [r for r in runtime.taste_profile.repellors if r.rule_id != rid]
@@ -193,9 +193,10 @@ def _handle_taste_post(runtime: HarnessServerState, body: dict[str, Any]) -> dic
             rev = compile_editorial_feedback(runtime.taste_profile, feedback)
             runtime.save_taste_profile()
             revision_dict = rev.to_dict()
+        enabled = runtime.taste_profile.is_configured()
         return {
-            "taste": runtime.taste_profile.to_dict(),
-            "zone_a_block": runtime.taste_profile.render_zone_a_block(),
+            "taste": {**runtime.taste_profile.to_dict(), "enabled": enabled},
+            "zone_a_block": runtime.taste_profile.render_zone_a_block() if enabled else "",
             "revision": revision_dict,
         }
 
@@ -410,7 +411,7 @@ GET_EXACT_ROUTES: dict[str, Callable[[HarnessServerState, dict[str, list[str]]],
     "/api/state": _get_state,
     "/api/threads": lambda rt, _q: {"active_thread_id": rt.active_thread_id, "threads": rt.thread_store.list_threads(rt.active_runs)},
     "/api/timings": _get_timings,
-    "/api/taste": lambda rt, _q: {"taste": rt.taste_profile.to_dict(), "zone_a_block": rt.taste_profile.render_zone_a_block()},
+    "/api/taste": lambda rt, _q: (lambda on: {"taste": {**rt.taste_profile.to_dict(), "enabled": on}, "zone_a_block": rt.taste_profile.render_zone_a_block() if on else ""})(rt.taste_profile.is_configured()),
     "/api/skills": lambda rt, _q: (lambda sk: {"skills": [s.to_dict() for s in sk], "lint": lint_skills(sk)})(rt.skill_registry.list_skills()),
     "/api/profile": lambda rt, _q: {"profile": rt.profile_stack.to_dict()},
     "/api/lenses": lambda _rt, _q: {"lenses": list_second_opinion_lenses()},

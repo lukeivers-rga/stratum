@@ -206,8 +206,19 @@ def _has_outside_workspace_path(
     """Check whether any positional or attached-flag path escapes workspace/mounts or hits a hard-block."""
     ws = workspace_root.resolve()
     roots = (ws, *(r.resolve() for r in allowed_roots))
+    exe = Path(argv[0]).name.lower() if argv else ""
+    skip_code_idx: int | None = None
+    if exe in ("python", "python3"):
+        for idx, tok in enumerate(argv[1:]):
+            if tok == "-c":
+                skip_code_idx = idx + 1
+                break
+            if tok in ("-m", "--") or tok.startswith("-m") or not tok.startswith("-"):
+                break
     outside = False
-    for token in argv[1:]:
+    for idx, token in enumerate(argv[1:]):
+        if skip_code_idx is not None and idx == skip_code_idx:
+            continue
         cand_raw = _extract_path_candidate(token)
         if not cand_raw or cand_raw.startswith(("http://", "https://")):
             continue

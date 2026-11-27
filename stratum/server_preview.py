@@ -257,3 +257,37 @@ def _handle_preview_get(
     handler.send_header("Content-Security-Policy", PREVIEW_CSP_HEADER)
     handler.end_headers()
     handler.wfile.write(data)
+
+
+_FAILED_GATE_HALTS = frozenset({
+    "max_tokens", "max_steps", "circuit_breaker", "safety_rejected", "cancelled_by_user", "error",
+})
+
+
+def evaluate_turn_gate(ev: dict[str, Any]) -> dict[str, Any]:
+    """Compute honest SSE gate verdict for a completed chat turn."""
+    reply = str(ev.get("reply_text") or "")
+    has_em_dash = "\u2014" in reply
+    halt_reason = str(ev.get("halt_reason") or "").strip().lower()
+    is_trunc = bool(ev.get("truncated")) or halt_reason == "max_tokens"
+    is_empty = not reply.strip()
+    bad_halt = halt_reason in _FAILED_GATE_HALTS
+    passed = not (has_em_dash or is_trunc or is_empty or bad_halt)
+    checks = ["zero_em_dash", "topic_persisted", "bridge_updated"]
+    reasons: list[str] = []
+    if is_trunc:
+        checks.append("truncated_max_tokens")
+        reasons.append("Response truncated at max_tokens")
+    if is_empty:
+        checks.append("empty_reply")
+        reasons.append("Empty reply")
+    if bad_halt and not is_trunc:
+        reasons.append(f"Turn halted ({halt_reason})")
+    if has_em_dash:
+        reasons.append("Em dash detected in reply")
+    return {
+        "passed": passed,
+        "truncated_max_tokens": is_trunc,
+        "checks": checks,
+        "summary": "Checks passed" if passed else "; ".join(reasons),
+    }

@@ -282,3 +282,20 @@ Permanent log of adversarial catches, UX subtractions, and the mechanical gates 
 - `stratum skills lint`: PASS (`4` skills, `0` errors, `0` warnings).
 - Isolated Wheel Cold-Install: `stratum_ai-1.0.0-py3-none-any.whl` built into `/tmp` -> fresh venv -> `cd /tmp` `stratum terrain .` & `stratum skills lint` + `importlib.resources` web asset verification: **PASS**.
 - OSS Scrub: `0` em dashes (`U+2014`), `0` personal usernames/paths, `0` personal emails, `0` PII across all scanned files.
+
+## Live-Test Runtime Hardening Sprint (Gemini 4 Multi-Hop Continuation, Offline Sandboxed Python & Clean Unconfigured Prompts)
+
+### Verified Permanent Regression Gates (`tests/test_live_bugfix_sprint.py`)
+
+| Scar ID | Lens | Failure Mode Caught | Fix Location | Permanent Gate |
+| :--- | :--- | :--- | :--- | :--- |
+| `LIVE-01` | Production / Streaming | Multi-hop SDK `automatic_continuation` streams reset step indices per hop and report per-hop `usage`, causing `accumulate_stream_events` to overwrite hop 1 steps/usage; terminal `requires_continuation` normalized as completed; `high`/`xhigh` thinking lacked `max_output_tokens=262144` and `max_tokens` recovery nudges; SSE `gate` reported `"Checks passed"` on truncated/empty turns. | `stratum/engine.py`, `stratum/folding.py`, `stratum/server_preview.py` (`evaluate_turn_gate`), `stratum/server_streams.py` | `tests/test_live_bugfix_sprint.py::test_bug1_long_decode_max_output_tokens_multihop_continuation_recovery_and_honest_gate` |
+| `LIVE-02` | Performance | Outbound Gemini thought-step wire echoes needed guaranteed non-mutating `{"type": "thought", "signature": sig}` serialization and byte-identical prefix stability across multi-step tool loops. | `stratum/engine.py` (`_prepare_gemini_wire_steps`) | `tests/test_live_bugfix_sprint.py::test_bug2_prefix_kv_cache_byte_stability_and_thought_signature_echo` |
+| `LIVE-03` | Production / UX | Offline kernel-sandboxed (`os_seatbelt`/`os_bwrap`) workspaces with trusted `allow_sandboxed_python` still blocked inline `python3 -c` behind Tier-2 approval and emitted misleading `APPROVAL_DENIED_BY_USER` on timeout (expiring implicit KV cache TTL). | `stratum/tools_exec.py`, `stratum/approvals.py`, `stratum/contracts_runtime.py` (`ApprovalDecision.timed_out`) | `tests/test_live_bugfix_sprint.py::test_bug3_offline_os_sandboxed_python_inline_and_honest_approval_timeout` |
+| `LIVE-04` | Attacker (`#40`) | `_has_outside_workspace_path` skipped `-c` arguments even after `-m` or a script filename, misclassifying `python3 -m pytest -c /etc/hosts` as `tier=0, outside_workspace=False`. | `stratum/command_classifier.py:210-217` (stop Python option scan at `-m`, `--`, or first positional arg) | `tests/test_live_bugfix_sprint.py::test_bug3_offline_os_sandboxed_python_inline_and_honest_approval_timeout` (asserts `outside_workspace=True, tier=3` on all 4 bypass shapes). |
+| `LIVE-05` | Prompt Hygiene (`#40`) | Unconfigured workspaces auto-seeded `editorial-studio` (`#f7f3ea`, `Newsreader`) into `/api/state`, `GET /api/taste`, and LLM system prompts via `_default_taste_profile()`. | `stratum/taste.py` (`is_configured`), `stratum/server_runtime.py`, `stratum/server_ops.py`, `stratum/server_streams.py`, `stratum/http_routes.py:414` | `tests/test_live_bugfix_sprint.py::test_bug4_no_default_editorial_studio_taste_injection_in_unrelated_workspaces` |
+
+### Mechanical Hygiene & Quality Gates (Live-Test Hardening Baseline)
+- `pytest -q tests`: **148/148 passing** (`$0.00` live API spend).
+- `node --test tests/test_ui_machines.mjs`: **10/10 passing**; `stratum audit-code stratum`: **100/100** (`71` files, max `.py` `http_routes.py 644L <= 650L`, `0` violations, `0` cycles); `stratum skills lint`: PASS (`4` skills, `0` errors, `0` warnings).
+- OSS Scrub: `0` em dashes (`U+2014`), `0` personal usernames/paths, `0` personal emails, `0` PII across all scanned files.

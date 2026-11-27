@@ -36,14 +36,37 @@ from stratum.provider_retry import call_with_retry
 from stratum.transcript_repair import sanitize_transcript_for_call
 
 
+DEFAULT_HIGH_THINKING_MAX_OUTPUT_TOKENS = 262144
+
+
 def _normalize_gemini_status(raw_status: Any, finish_reason: Any = None) -> str:
     fr = str(finish_reason or "").strip().lower()
     st = str(raw_status or "").strip().lower()
-    if fr in ("max_tokens", "length") or st in ("max_tokens", "incomplete"):
+    if fr in ("max_tokens", "length") or st in ("max_tokens", "incomplete", "requires_continuation"):
         return "max_tokens"
     if fr in ("safety", "recitation", "prohibited_content", "blocklist"):
         return fr
     return st or "completed"
+
+
+def _add_token_usage(acc: TokenUsage, hop: TokenUsage) -> None:
+    acc.total_input_tokens += hop.total_input_tokens
+    acc.total_cached_tokens += hop.total_cached_tokens
+    acc.total_output_tokens += hop.total_output_tokens
+    acc.total_thought_tokens += hop.total_thought_tokens
+    acc.total_tokens += hop.total_tokens
+    acc.cache_creation_tokens += hop.cache_creation_tokens
+
+
+def _prepare_gemini_wire_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Echo only opaque thought signatures on outbound Gemini wire input without mutating stored steps."""
+    out: list[dict[str, Any]] = []
+    for st in steps:
+        if isinstance(st, dict) and st.get("type") == "thought" and st.get("signature"):
+            out.append({"type": "thought", "signature": st["signature"]})
+        else:
+            out.append(st)
+    return out
 
 def estimate_tokens(text: str) -> int:
     """Fast deterministic token estimator (~4 chars/token, conservative ceiling)."""
@@ -232,18 +255,31 @@ def build_create_kwargs(
     input_steps: list[dict[str, Any]],
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     stream: bool = False,
+    max_output_tokens: int | None = None,
 ) -> dict[str, Any]:
     """Build exact `client.interactions.create(...)` keyword payload for google-genai >= 3.5.0."""
+    gen_cfg: dict[str, Any] = {
+        "thinking_level": thinking_level,
+        "thinking_summaries": "auto",
+    }
+    eff_max_out = (
+        int(max_output_tokens)
+        if max_output_tokens is not None
+        else (
+            DEFAULT_HIGH_THINKING_MAX_OUTPUT_TOKENS
+            if str(thinking_level or "").strip().lower() in ("high", "xhigh")
+            else None
+        )
+    )
+    if eff_max_out is not None and eff_max_out > 0:
+        gen_cfg["max_output_tokens"] = eff_max_out
     return {
         "model": model,
         "store": False,
         "system_instruction": system_instruction,
         "tools": tools,
         "input": input_steps,
-        "generation_config": {
-            "thinking_level": thinking_level,
-            "thinking_summaries": "auto",
-        },
+        "generation_config": gen_cfg,
         "stream": stream,
     }
 
@@ -357,18 +393,43 @@ def _emit_step_delta_event(on_event: EventCallback | None, idx: int, delta: Any)
             emit_event(on_event, "thought_delta", text=summary_txt, index=idx)
 
 
+def _flush_stream_hop(
+    builders: dict[int, dict[str, Any]],
+    step_order: list[int],
+    completed_steps: list[dict[str, Any]],
+    total_usage: TokenUsage,
+    *,
+    hop_usage: Any,
+    interaction: Any = None,
+) -> None:
+    hop_steps = _finalize_stream_builders(builders, step_order)
+    if not hop_steps and interaction is not None:
+        raw_steps = _ev_get(interaction, "steps") or _ev_get(interaction, "outputs")
+        if raw_steps:
+            hop_steps = [normalize_step(s) for s in raw_steps]
+    if hop_steps:
+        completed_steps.extend(hop_steps)
+    inter_usage = _ev_get(interaction, "usage") if interaction is not None else None
+    eff_usage = inter_usage if inter_usage is not None else hop_usage
+    if eff_usage is not None:
+        _add_token_usage(total_usage, TokenUsage.from_api_usage(eff_usage))
+    builders.clear()
+    step_order.clear()
+
+
 def accumulate_stream_events(
     stream_iter: Any,
     *,
     t0: float | None = None,
     on_event: EventCallback | None = None,
 ) -> LLMCallResponse:
-    """Assemble full Interactions API steps, usage, status, and TTFT from an SSE stream."""
+    """Assemble full Interactions API steps, cumulative multi-hop usage, status, and TTFT from SSE."""
     start_ts = t0 if t0 is not None else time.monotonic()
     ttft_ms: float | None = None
     final_status = "completed"
-    final_usage: Any = None
-    fallback_steps: list[dict[str, Any]] = []
+    total_usage = TokenUsage()
+    hop_usage: Any = None
+    completed_steps: list[dict[str, Any]] = []
     step_order: list[int] = []
     builders: dict[int, dict[str, Any]] = {}
 
@@ -376,7 +437,10 @@ def accumulate_stream_events(
         ev_type = str(_ev_get(event, "event_type", "") or "")
         if ev_type == "error":
             raise RuntimeError(f"Gemini Interactions stream error: {_ev_get(event, 'error')}")
-        if ev_type == "step.start":
+        if ev_type in ("interaction.created", "interaction.start") and (builders or hop_usage is not None):
+            _flush_stream_hop(builders, step_order, completed_steps, total_usage, hop_usage=hop_usage)
+            hop_usage = None
+        elif ev_type == "step.start":
             if ttft_ms is None:
                 ttft_ms = round((time.monotonic() - start_ts) * 1000.0, 2)
             idx = int(_ev_get(event, "index", len(step_order)))
@@ -405,27 +469,24 @@ def accumulate_stream_events(
         elif ev_type == "step.stop":
             u = _ev_get(event, "usage")
             if u is not None:
-                final_usage = u
+                hop_usage = u
         elif ev_type == "interaction.status_update":
             if _ev_get(event, "status") or _ev_get(event, "finish_reason"):
                 final_status = _normalize_gemini_status(_ev_get(event, "status"), _ev_get(event, "finish_reason"))
             if _ev_get(event, "usage") is not None:
-                final_usage = _ev_get(event, "usage")
+                hop_usage = _ev_get(event, "usage")
         elif ev_type == "interaction.completed":
             inter = _ev_get(event, "interaction")
-            if inter is not None:
-                if _ev_get(inter, "status") or _ev_get(inter, "finish_reason"):
-                    final_status = _normalize_gemini_status(_ev_get(inter, "status"), _ev_get(inter, "finish_reason"))
-                if _ev_get(inter, "usage") is not None:
-                    final_usage = _ev_get(inter, "usage")
-                raw_steps = _ev_get(inter, "steps") or _ev_get(inter, "outputs")
-                if raw_steps:
-                    fallback_steps = [normalize_step(s) for s in raw_steps]
+            if inter is not None and (_ev_get(inter, "status") or _ev_get(inter, "finish_reason")):
+                final_status = _normalize_gemini_status(_ev_get(inter, "status"), _ev_get(inter, "finish_reason"))
+            _flush_stream_hop(builders, step_order, completed_steps, total_usage, hop_usage=hop_usage, interaction=inter)
+            hop_usage = None
 
-    assembled = _finalize_stream_builders(builders, step_order)
+    if builders or hop_usage is not None:
+        _flush_stream_hop(builders, step_order, completed_steps, total_usage, hop_usage=hop_usage)
     return LLMCallResponse(
-        steps=assembled if assembled else fallback_steps,
-        usage=TokenUsage.from_api_usage(final_usage),
+        steps=completed_steps,
+        usage=total_usage,
         wall_ms=round((time.monotonic() - start_ts) * 1000.0, 2),
         ttft_ms=ttft_ms,
         status=final_status,
@@ -452,9 +513,10 @@ class GeminiInteractionsClient:
         thinking_level: str = DEFAULT_THINKING_LEVEL,
         stream: bool = False,
         on_event: EventCallback | None = None,
+        max_output_tokens: int | None = None,
     ) -> LLMCallResponse:
         clean_steps, _ = sanitize_transcript_for_call(input_steps, target_provider="gemini")
-        gemini_steps = strip_media_metadata_for_gemini(clean_steps)
+        gemini_steps = _prepare_gemini_wire_steps(strip_media_metadata_for_gemini(clean_steps))
         kwargs = build_create_kwargs(
             model=model,
             system_instruction=system_instruction,
@@ -462,6 +524,7 @@ class GeminiInteractionsClient:
             input_steps=gemini_steps,
             thinking_level=thinking_level,
             stream=stream,
+            max_output_tokens=max_output_tokens,
         )
         t0 = time.monotonic()
 

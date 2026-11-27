@@ -174,7 +174,22 @@ class ApprovalGate:
                             "note": safe_note,
                         })
                     return decision
-            return ApprovalDecision(decision="deny", note="Approval request timed out.")
+            timeout_dec = ApprovalDecision(
+                decision="deny",
+                note="Approval request timed out without a response.",
+                timed_out=True,
+            )
+            if on_event is not None:
+                on_event({
+                    "type": "approval_resolved",
+                    "approval_id": req.approval_id,
+                    "run_id": req.run_id,
+                    "node_id": req.node_id,
+                    "decision": "timeout",
+                    "timed_out": True,
+                    "note": timeout_dec.note,
+                })
+            return timeout_dec
         finally:
             with self._lock:
                 self._pending.pop(req.approval_id, None)
