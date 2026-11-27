@@ -1,0 +1,9 @@
+{
+  "name": "Stratum",
+  "short_name": "Stratum",
+  "description": "Local-first AI workbench with topic-indexed permanent threads, lossless folding, and mechanical gates.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1a1917",
+  "theme_color": "#1a1917"
+}

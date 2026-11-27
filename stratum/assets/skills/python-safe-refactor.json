@@ -1,0 +1,49 @@
+{
+  "slug": "python-safe-refactor",
+  "title": "Python Safe Surgical Refactor",
+  "version": 1,
+  "status": "durable",
+  "priority": 70,
+  "triggers": {
+    "keywords": ["refactor", "extract helper", "decouple", "cyclic import", "simplify module"],
+    "anti_triggers": ["explain only", "read-only audit", "draft email"],
+    "file_globs": ["**/*.py"],
+    "min_score": 2
+  },
+  "conflicts_with": ["greenfield-prototype"],
+  "zone_a_rules": {
+    "attractors": [
+      "Preserve public function signatures and downward-only module DAG ordering while extracting pure helpers under 60 lines."
+    ],
+    "repellors": [
+      "Do not create single-caller Manager, Helper, or Wrapper classes or touch unrelated formatting outside edited hunks."
+    ]
+  },
+  "workflow_steps": [
+    "1. Grep all call sites before changing any signature.",
+    "2. Apply minimal edit_file hunks rather than rewriting whole files.",
+    "3. Run targeted pytest suite and Python AST architecture gate."
+  ],
+  "mechanical_gate": {
+    "kind": "ast_gate",
+    "target": "modified_files",
+    "params": {"max_function_lines": 90, "max_nesting_depth": 5, "min_arch_score": 85},
+    "blocking": true
+  },
+  "scars": [
+    {
+      "trigger": "moving dataclasses between modules",
+      "lesson": "Place shared contracts in leaf contracts.py to prevent circular imports.",
+      "created_at": "2026-11-26T00:00:00Z"
+    }
+  ],
+  "stats": {
+    "use_count": 0,
+    "pass_count": 0,
+    "fail_count": 0,
+    "friction_hits": 0,
+    "last_used": null,
+    "created_at": "2026-11-26T00:00:00Z",
+    "expires_days": 30
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "slug": "arch_exemplar",
+  "title": "Flat Acyclic Python Architecture & Mechanical AST Gate",
+  "domain": "architecture",
+  "status": "durable",
+  "keywords": [
+    "python",
+    "architecture",
+    "refactor",
+    "ast",
+    "code review",
+    "module",
+    "imports",
+    "testing"
+  ],
+  "attractors": [
+    "Keep domain logic in flat, cohesive functions and small immutable-friendly dataclasses with explicit arguments and return types.",
+    "Maintain a strict acyclic module import DAG where leaf modules hold shared types and orchestration modules import downward only.",
+    "Use guard clauses and early returns to keep control-flow nesting <= 5 and function length <= 90 lines."
+  ],
+  "repellors": [
+    "Inline single-caller pass-through Manager, Service, Helper, or Wrapper classes rather than adding speculative indirection layers.",
+    "Handle exceptions explicitly by narrowing exception types, recording structured diagnostics, or re-raising; never write bare except pass or silent return None.",
+    "Encapsulate mutable state inside explicitly instantiated objects rather than mutating lowercase module-level globals."
+  ],
+  "triggers": [
+    "Indirection Smell Check: before creating a class ending in Manager/Service/Helper/Wrapper/Facade, verify it owns real state, locking, or protocol boundaries with > 1 call site.",
+    "Import Graph DAG Check: verify every new import points strictly downward toward leaf modules and introduces zero cycles.",
+    "Boundary Condition Check: audit inclusive vs exclusive comparisons (< vs <=, > vs >=), non-alphanumeric regex edges, and atomic file replacement (os.replace) on persistent state."
+  ],
+  "failure_modes": [
+    "Introducing circular imports between orchestration and utility modules.",
+    "Swallowing I/O, JSON, or subprocess exceptions silently and returning empty defaults.",
+    "Accumulating 150+ line monolithic functions with 6+ levels of nested conditionals."
+  ],
+  "verification": [
+    "audit_python_architecture passes with zero error violations, zero cyclic imports, and arch_score >= 85/100.",
+    "All targeted pytest suites exit with code 0 and zero skipped or weakened assertions.",
+    "Zero secrets, zero personal identifiers, and zero Unicode em dashes appear in touched files."
+  ],
+  "created_at": "2026-11-25T00:00:00Z",
+  "last_used": null,
+  "use_count": 0,
+  "expires_days": 30
+}

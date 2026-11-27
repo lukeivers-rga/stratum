@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stratum-ai"
+version = "1.0.0"
+description = "Stratum: local-first, multi-provider AI workspace and context-stack agent harness with lossless phase folding, mechanical AST/UI gates, OS sandboxing, git-native rollback, and permanent threads."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Stratum Contributors" },
+]
+keywords = [
+    "ai-agent",
+    "llm",
+    "context-engineering",
+    "gemini",
+    "mcp",
+    "developer-tools",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "google-genai>=3.5.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/lukeivers/stratum"
+Repository = "https://github.com/lukeivers/stratum"
+Documentation = "https://github.com/lukeivers/stratum#readme"
+Issues = "https://github.com/lukeivers/stratum/issues"
+Changelog = "https://github.com/lukeivers/stratum/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+stratum = "stratum.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["stratum*"]
+
+[tool.setuptools.package-data]
+stratum = [
+    "web/*",
+    "web/js/*",
+    "assets/packs/*.json",
+    "assets/prompts/*.md",
+    "assets/prompts/personas/*.md",
+    "assets/skills/*.json",
+]
+
+[tool.setuptools.exclude-package-data]
+"*" = [
+    "__pycache__/*",
+    "*.pyc",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

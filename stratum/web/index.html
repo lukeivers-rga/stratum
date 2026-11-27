@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="graphite">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stratum</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body data-folio="closed" data-running="false" data-sidebar-mobile="closed" data-internals="false">
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="btn-quiet btn-mobile-nav" id="btn-mobile-nav" aria-label="Toggle topics index" aria-expanded="false">Topics</button>
+        <span class="wordmark">Stratum</span>
+        <div class="workspace-switcher-wrap" id="workspace-switcher-wrap">
+          <button
+            type="button"
+            class="workspace-pill workspace-pill-btn mono"
+            id="workspace-pill"
+            aria-haspopup="true"
+            aria-expanded="false"
+            aria-controls="workspace-switcher-popover"
+            title="Switch or create workspace"
+          >
+            <span class="workspace-pill-label" id="workspace-pill-label"></span>
+            <span class="workspace-pill-caret" aria-hidden="true">&#9662;</span>
+          </button>
+          <div class="workspace-popover" id="workspace-switcher-popover" hidden role="dialog" aria-label="Switch or create workspace">
+            <div class="section-head">
+              <span class="section-title">Workspaces</span>
+              <span class="section-sub mono" id="workspace-current-path"></span>
+            </div>
+            <ul class="thread-list" id="workspace-recent-list"></ul>
+            <form class="workspace-path-form" id="workspace-path-form" autocomplete="off">
+              <input
+                type="text"
+                id="workspace-path-input"
+                class="text-control mono workspace-path-input"
+                placeholder="~/code/my-project"
+                aria-label="Workspace folder path"
+              >
+              <div class="workspace-path-actions">
+                <button type="submit" class="btn-inline" id="btn-workspace-open">Open</button>
+                <button type="button" class="btn-inline" id="btn-workspace-create">Create new</button>
+              </div>
+            </form>
+            <div class="setup-error" id="workspace-popover-error" hidden role="alert"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <span class="status-badge status-badge-offline mono" id="offline-mode-badge" hidden title="Offline air-gap mode: web search is disabled">Offline</span>
+        <span class="status-badge mono" id="api-status-badge" data-state="loading">checking</span>
+        <button type="button" class="btn-quiet" id="btn-theme-toggle" aria-label="Switch color theme" title="Switch between dark and light theme">Light</button>
+        <button type="button" class="btn-inspect" id="btn-inspect" aria-expanded="false" aria-controls="right-folio">Inspect</button>
+      </div>
+    </header>
+
+    <div class="banner banner-warn" id="api-key-banner" hidden role="status">
+      <div class="banner-body">
+        <strong class="banner-title">Live chat paused:</strong>
+        <span id="api-key-banner-copy">Gemini API key is not configured. Local project map, code checks, and style preview still run offline.</span>
+      </div>
+      <div class="item-actions">
+        <button type="button" class="chip-btn" id="btn-banner-setup-key">Set up key</button>
+        <button type="button" class="action-link" id="btn-dismiss-api-banner">Dismiss</button>
+      </div>
+    </div>
+
+    <div class="banner banner-warn" id="project-trust-banner" hidden role="status">
+      <div class="banner-body">
+        <strong class="banner-title">Project rules request wider access:</strong>
+        <span id="project-trust-banner-copy"></span>
+      </div>
+      <div class="item-actions">
+        <button type="button" class="chip-btn" id="btn-trust-project">Trust project rules</button>
+        <button type="button" class="action-link" id="btn-restrict-project">Keep restricted</button>
+      </div>
+    </div>
+
+    <div class="banner banner-error" id="error-banner" hidden role="alert">
+      <div class="banner-body">
+        <strong class="banner-title">Notice:</strong>
+        <span id="error-banner-copy"></span>
+      </div>
+      <div class="item-actions">
+        <button type="button" class="chip-btn" id="btn-reload-session" hidden>Reload page</button>
+        <button type="button" class="action-link" id="btn-dismiss-error">Close</button>
+      </div>
+    </div>
+
+    <div class="app-layout" id="app-layout">
+      <aside class="sidebar" id="sidebar" aria-label="Durable topics">
+        <div class="sidebar-top thread-switcher-wrap" id="thread-switcher-wrap">
+          <button
+            type="button"
+            class="btn-thread-switcher"
+            id="btn-thread-switcher"
+            aria-haspopup="true"
+            aria-expanded="false"
+            aria-controls="thread-switcher-popover"
+          >
+            <span class="thread-switcher-label-wrap">
+              <span class="status-dot" id="thread-switcher-dot" data-dot="running" hidden></span>
+              <span class="thread-switcher-title" id="thread-switcher-title">Main thread</span>
+            </span>
+            <span class="thread-switcher-caret" aria-hidden="true">&#9662;</span>
+          </button>
+
+          <div class="thread-popover" id="thread-switcher-popover" hidden role="dialog" aria-label="Switch or create thread">
+            <ul class="thread-list" id="thread-list"></ul>
+            <form class="thread-new-form" id="thread-new-form" autocomplete="off">
+              <input
+                type="text"
+                id="thread-new-input"
+                class="text-control thread-new-input"
+                maxlength="80"
+                placeholder="New thread title (optional)..."
+                aria-label="New thread title"
+              >
+              <button type="submit" class="btn-inline" id="btn-new-thread">+ New</button>
+            </form>
+            <div class="thread-export-row" id="thread-export-row">
+              <span class="section-sub">Export active thread</span>
+              <div class="item-actions">
+                <a class="action-link mono" id="link-export-md" href="/api/threads/main/export?format=md" download>Markdown</a>
+                <a class="action-link mono" id="link-export-json" href="/api/threads/main/export?format=json" download>JSON</a>
+              </div>
+            </div>
+            <details class="thread-archived-wrap" id="thread-archived-wrap" hidden>
+              <summary class="older-summary" id="thread-archived-summary">Archived (0)</summary>
+              <ul class="thread-list" id="thread-archived-list"></ul>
+            </details>
+          </div>
+        </div>
+
+        <section class="nav-group">
+          <button type="button" class="nav-row nav-all-btn" id="btn-view-all-topics" data-active="true">
+            <span class="nav-label-wrap"><span class="nav-label">All activity</span></span>
+          </button>
+          <div class="nav-heading-row">
+            <h2 class="nav-heading">Topics</h2>
+            <span class="nav-meta mono" id="sidebar-topic-count">0</span>
+          </div>
+          <ul class="nav-list" id="sidebar-topic-list"></ul>
+          <details class="older-topics" id="older-topics-wrap" hidden>
+            <summary class="older-summary" id="older-topics-summary">Older (0)</summary>
+            <ul class="nav-list" id="sidebar-older-list"></ul>
+          </details>
+        </section>
+
+        <div class="combine-rail" id="combine-topics-bar" hidden>
+          <span class="combine-rail-count mono" id="combine-count-label">0 selected</span>
+          <div class="combine-rail-actions">
+            <button type="button" class="btn-primary btn-compact" id="btn-combine-topics">Combine topics</button>
+            <button type="button" class="action-link" id="btn-combine-clear">Clear</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="stage" aria-label="Conversation">
+        <!-- Child Thread Provenance & Fold-Back Bar (0Hz hidden on root threads) -->
+        <div class="child-thread-bar" id="child-thread-bar" hidden>
+          <span class="child-thread-info" id="child-thread-info"></span>
+          <div class="topic-view-actions">
+            <button type="button" class="chip-btn" id="btn-fold-thread-back">Fold summary back</button>
+          </div>
+        </div>
+
+        <!-- Live Task Dock (0Hz hidden at rest; auto-detaches parallel runs with Peek & Dock right) -->
+        <div class="active-task-strip" id="active-task-strip" hidden aria-live="polite"></div>
+
+        <!-- Topic Reading-View Filter Bar (0Hz hidden on All activity) -->
+        <div class="topic-view-bar" id="topic-view-bar" hidden>
+          <div class="topic-view-left">
+            <button type="button" class="action-link" id="btn-topic-view-all">&larr; All activity</button>
+            <span class="topic-view-title" id="topic-view-title"></span>
+            <span class="section-sub mono" id="topic-view-meta"></span>
+          </div>
+          <div class="topic-view-actions">
+            <button type="button" class="chip-btn" id="btn-topic-view-promote">Open in own thread</button>
+            <button type="button" class="chip-btn" id="btn-topic-view-dock">Dock right</button>
+            <button type="button" class="chip-btn" id="btn-topic-view-pin">Pin</button>
+            <button type="button" class="action-link" id="btn-topic-view-inspect">Inspect</button>
+          </div>
+        </div>
+
+        <!-- Merge Conflict Resolution & External-Data Crossing Host (0Hz hidden when 0 conflicts) -->
+        <div class="merge-guard-host" id="merge-guard-host" hidden></div>
+
+        <div class="chat-scroll" id="chat-scroll">
+          <div class="chat-inner" id="chat-inner" role="log" aria-live="polite"></div>
+        </div>
+
+        <div class="stage-bottom">
+          <button type="button" class="jump-tail-btn" id="btn-jump-tail" hidden aria-label="Jump to live tail">&darr; Jump to live tail</button>
+
+          <!-- Non-hijacking background arrival & approval notification strip -->
+          <div class="arrival-strip" id="arrival-strip" hidden aria-live="polite"></div>
+
+          <!-- Topic-Bannered Approval / Lease Conflict Card (on demand) -->
+          <div class="gate-card-host" id="gate-card-host" hidden></div>
+
+          <div class="whisper-bar" id="whisper-bar" data-running="false">
+            <div class="whisper-telemetry">
+              <span class="whisper-phase" id="whisper-phase">Ready</span>
+              <span class="whisper-stats mono" id="whisper-stats">0 turns | 0 topics</span>
+            </div>
+            <div class="whisper-controls">
+              <button type="button" class="lens-btn ephemeral-toggle-btn" id="btn-ephemeral-toggle" aria-pressed="false" aria-label="Off the record: do not save this turn to history or memory" title="Private turn: nothing is saved to history or memory">Off the record</button>
+              <button type="button" class="lens-btn plan-toggle-btn" id="btn-plan-toggle" aria-pressed="false" aria-label="Plan only: read files without editing or running commands" title="Read-only planning mode: explore and propose a plan without editing files or running commands">Plan</button>
+              <button type="button" class="lens-btn relay-toggle-btn" id="btn-relay-toggle" aria-pressed="false" aria-label="Guided step-by-step workflow" title="Guided 4-step workflow: Explore, Build, Verify, then Review">Relay</button>
+              <div class="lens-group" role="group" aria-label="Reasoning depth">
+                <button type="button" class="lens-btn" data-lens="fast" aria-pressed="false" title="Quick reply for short questions">Fast</button>
+                <button type="button" class="lens-btn" data-lens="balanced" aria-pressed="true" title="Balanced depth for everyday work">Balanced</button>
+                <button type="button" class="lens-btn" data-lens="rigorous" aria-pressed="false" title="Deep reasoning and thorough verification on the full model">Rigorous</button>
+              </div>
+            </div>
+          </div>
+
+          <form class="composer-wrap" id="composer-form" autocomplete="off">
+            <div class="failed-turn-bar" id="failed-turn-bar" hidden role="status"></div>
+            <div class="queue-bar" id="queue-bar" hidden aria-live="polite"></div>
+            <div class="large-paste-bar" id="large-paste-bar" hidden></div>
+            <div class="attach-chip-inspector" id="attach-chip-inspector" hidden></div>
+            <div class="at-mention-menu" id="at-mention-menu" hidden role="listbox" aria-label="Workspace file suggestions"></div>
+            <div class="composer-box" id="composer-box">
+              <div class="attach-wrap" id="attach-wrap">
+                <button
+                  type="button"
+                  class="btn-attach"
+                  id="btn-attach-toggle"
+                  aria-haspopup="true"
+                  aria-expanded="false"
+                  aria-controls="attach-popover"
+                  title="Attach a workspace file, local file, pasted note, or reference link"
+                >+ Attach</button>
+                <div class="attach-popover" id="attach-popover" hidden role="dialog" aria-label="Attach reference">
+                  <div class="chip-row" id="attach-source-tabs" role="group" aria-label="Attachment source">
+                    <button type="button" class="chip-btn" data-attach-source="file" data-active="true">File</button>
+                    <button type="button" class="chip-btn" data-attach-source="text" data-active="false">Paste note</button>
+                    <button type="button" class="chip-btn" id="btn-attach-url-tab" data-attach-source="url" data-active="false">Link</button>
+                  </div>
+                  <div class="attach-fields" id="attach-field-file">
+                    <input type="text" id="attach-path-input" class="text-control mono" placeholder="Search or enter workspace file path..." aria-label="Workspace file path">
+                    <div class="attach-file-list" id="attach-file-list" role="listbox" aria-label="Workspace files"></div>
+                    <div class="attach-local-row">
+                      <label class="btn-inline btn-compact attach-local-label">
+                        Choose local file...
+                        <input type="file" id="attach-local-file" multiple hidden>
+                      </label>
+                      <span class="section-sub">Images, PDFs, or text/code (drop or Cmd+V)</span>
+                    </div>
+                  </div>
+                  <div class="attach-fields" id="attach-field-text" hidden>
+                    <input type="text" id="attach-title-input" class="text-control" maxlength="100" placeholder="Short title (optional)" aria-label="Note title">
+                    <textarea id="attach-content-input" class="code-textarea" rows="4" placeholder="Paste text to remember for this topic..." aria-label="Note text"></textarea>
+                  </div>
+                  <div class="attach-fields" id="attach-field-url" hidden>
+                    <input type="url" id="attach-url-input" class="text-control mono" placeholder="https://example.com/reference" aria-label="Reference URL">
+                  </div>
+                  <div class="setup-error" id="attach-error" hidden role="alert"></div>
+                  <div class="attach-actions">
+                    <button type="button" class="action-link" id="btn-attach-cancel">Cancel</button>
+                    <button type="button" class="btn-primary btn-compact" id="btn-attach-submit">Attach</button>
+                  </div>
+                </div>
+              </div>
+              <span class="steer-chip" id="steer-target-chip" hidden>
+                <span id="steer-target-label"></span>
+                <button type="button" class="chip-clear" id="btn-clear-steer-target" aria-label="Clear steering target">&times;</button>
+              </span>
+              <span class="topic-target-chip" id="topic-target-chip" hidden>
+                <span id="topic-target-label"></span>
+                <button type="button" class="chip-clear" id="btn-clear-topic-target" aria-label="Clear topic filter">&times;</button>
+              </span>
+              <span class="attach-chip-row" id="composer-attachments" hidden></span>
+              <textarea id="prompt-input" class="composer-input" rows="1" placeholder="Ask anything..." title="Enter to send, Shift+Enter for a new line" aria-label="Ask anything"></textarea>
+              <button type="button" class="btn-stop" id="btn-composer-stop" hidden aria-label="Stop active run">Stop</button>
+              <button type="button" class="btn-queue-next" id="btn-queue-next" hidden aria-label="Queue follow-up for after active run">Queue next</button>
+              <button type="submit" class="btn-send" id="btn-send">Send</button>
+            </div>
+          </form>
+        </div>
+      </main>
+
+      <aside class="folio" id="right-folio" data-folio-mode="inspect" aria-label="Inspect memory, preferences, checks, or docked task">
+        <div class="folio-inner">
+          <header class="folio-header">
+            <h2 class="folio-title" id="folio-title">Inspect</h2>
+            <div class="folio-actions">
+              <button type="button" class="btn-quiet" id="btn-folio-switch-inspect" hidden>Inspect</button>
+              <button type="button" class="btn-quiet" id="btn-folio-refresh">Refresh</button>
+              <button type="button" class="btn-quiet" id="btn-folio-close" aria-label="Close panel">Close</button>
+            </div>
+          </header>
+
+          <nav class="folio-tabs" id="folio-tabs" role="tablist" aria-label="Inspect sections">
+            <button type="button" class="tab-btn" role="tab" data-folio-tab="memory" aria-selected="true">Memory</button>
+            <button type="button" class="tab-btn" role="tab" data-folio-tab="preferences" aria-selected="false">Working Preferences</button>
+            <button type="button" class="tab-btn" role="tab" data-folio-tab="tools" aria-selected="false">Tools &amp; Checks</button>
+          </nav>
+
+          <!-- Dedicated Docked Live Task View (shown only when user clicks Dock right) -->
+          <div class="docked-task-pane" id="docked-task-pane" hidden>
+            <div class="docked-task-meta" id="docked-task-meta"></div>
+            <div class="docked-task-scroll" id="docked-task-scroll">
+              <div class="docked-task-body" id="docked-task-body"></div>
+            </div>
+            <div class="docked-task-gate" id="docked-task-gate" hidden></div>
+            <form class="docked-task-composer" id="docked-task-form" autocomplete="off">
+              <textarea id="docked-task-input" class="text-control docked-task-textarea" rows="1" placeholder="Follow up on this task..." title="Enter to send, Shift+Enter for a new line" aria-label="Follow up on docked task"></textarea>
+              <button type="submit" class="btn-primary" id="btn-docked-send">Send</button>
+            </form>
+          </div>
+
+          <!-- Dedicated Second Opinion Lens View (shown only when user runs Second opinion...) -->
+          <div class="opinion-pane" id="opinion-pane" hidden>
+            <div class="docked-task-meta" id="opinion-meta"></div>
+            <div class="docked-task-scroll" id="opinion-scroll">
+              <div class="docked-task-body" id="opinion-body"></div>
+            </div>
+            <div class="opinion-footer" id="opinion-footer">
+              <span class="section-sub mono" id="opinion-stats"></span>
+              <button type="button" class="btn-primary btn-compact" id="btn-fold-opinion-back" hidden>Fold findings back</button>
+            </div>
+          </div>
+
+          <!-- Dedicated Diff & Rollback Pane (0Hz hidden unless inspecting a turn or workspace diff) -->
+          <div class="diff-pane" id="diff-pane" hidden>
+            <div class="docked-task-meta" id="diff-meta"></div>
+            <div class="diff-conflict-host" id="diff-conflict-host" hidden></div>
+            <div class="diff-file-bar" id="diff-file-bar"></div>
+            <div class="docked-task-scroll" id="diff-scroll">
+              <div class="diff-body mono" id="diff-body"></div>
+            </div>
+          </div>
+
+          <!-- Dedicated In-App Artifact Preview Pane (0Hz hidden unless user opens a preview) -->
+          <div class="preview-pane" id="preview-pane" hidden>
+            <div class="docked-task-meta" id="preview-meta"></div>
+            <div class="docked-task-scroll" id="preview-scroll">
+              <div class="preview-body" id="preview-body"></div>
+            </div>
+          </div>
+
+          <div class="folio-body" id="folio-body">
+            <!-- Tab 1: Memory Sheet -->
+            <section class="folio-view" id="folio-memory" data-active="true">
+              <div class="folio-section" id="memory-pending-section" hidden>
+                <div class="section-head">
+                  <h3 class="section-title">Pending Review</h3>
+                  <span class="section-sub mono" id="pending-review-count">0 pending</span>
+                </div>
+                <ul class="detail-list" id="folio-pending-list"></ul>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Shared Rules</h3>
+                  <span class="section-sub mono" id="pinned-count-label">0 active</span>
+                </div>
+                <ul class="detail-list" id="folio-pinned-list"></ul>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Artifacts &amp; Files Remembered</h3>
+                  <button type="button" class="action-link" id="btn-refresh-map">Refresh project map</button>
+                </div>
+                <ul class="detail-list" id="folio-files-list"></ul>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Key Facts &amp; Decisions</h3>
+                  <span class="section-sub mono" id="memory-summary-meta">No facts yet</span>
+                </div>
+                <ul class="detail-list" id="folio-facts-list"></ul>
+                <pre class="code-viewer mono" id="trace-log-viewer" hidden></pre>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Open Loops</h3>
+                  <span class="section-sub mono" id="open-loops-count-label">0 open</span>
+                </div>
+                <ul class="detail-list" id="folio-open-loops-list"></ul>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">All Topics</h3>
+                  <span class="section-sub">Click to focus or pin</span>
+                </div>
+                <div class="stack-cards" id="folio-topic-cards"></div>
+              </div>
+            </section>
+
+            <!-- Tab 2: Working Preferences -->
+            <section class="folio-view" id="folio-preferences" data-active="false">
+              <div class="folio-section" id="connection-summary-section">
+                <div class="section-head">
+                  <h3 class="section-title">Connection &amp; Spending Cap</h3>
+                  <button type="button" class="action-link" id="btn-open-setup-sheet">Edit</button>
+                </div>
+                <div class="detail-item" id="pref-connection-summary">Offline | $20.00 cap</div>
+              </div>
+
+              <div class="folio-section" id="voice-section">
+                <div class="section-head">
+                  <h3 class="section-title">Assistant Voice</h3>
+                  <span class="section-sub mono" id="voice-active-badge">Chief of Staff</span>
+                </div>
+                <div class="voice-preset-list" id="voice-preset-list" role="radiogroup" aria-label="Assistant voice presets"></div>
+                <details class="voice-editor-details" id="voice-editor-details">
+                  <summary class="voice-editor-summary">Customize voice...</summary>
+                  <div class="voice-editor-body">
+                    <textarea id="voice-editor-textarea" class="code-textarea mono" rows="10" placeholder="Select a voice preset above to customize..." aria-label="Custom voice instructions"></textarea>
+                    <div class="inline-actions">
+                      <button type="button" class="btn-primary" id="btn-save-voice">Save voice</button>
+                      <button type="button" class="action-link" id="btn-reset-voice" hidden>Reset to default</button>
+                      <span class="section-sub" id="voice-save-status"></span>
+                    </div>
+                    <ul class="detail-list" id="voice-lint-list"></ul>
+                  </div>
+                </details>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Automatic Learning</h3>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="chk-pause-learning">
+                    <span>Pause auto-learning</span>
+                  </label>
+                </div>
+                <p class="section-note">Working preferences track delivery and review habits only (structure, conciseness, verification, style). Provisional rules expire after 30 days unless confirmed or pinned.</p>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Add a Preference</h3>
+                </div>
+                <div class="inline-form">
+                  <input type="text" id="pref-scope-select" class="text-control scope-input" list="scope-suggestions-list" value="global" placeholder="Scope (e.g. global, code, ops)" aria-label="Preference scope">
+                  <datalist id="scope-suggestions-list">
+                    <option value="global"></option>
+                    <option value="code"></option>
+                    <option value="ui"></option>
+                    <option value="architecture"></option>
+                    <option value="writing"></option>
+                  </datalist>
+                  <input type="text" id="pref-statement-input" class="text-control" placeholder="e.g. Lead with the verdict and exact file paths first" aria-label="Preference rule">
+                  <button type="button" class="btn-inline" id="btn-add-pref">Add</button>
+                </div>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Saved Preferences</h3>
+                  <span class="section-sub mono" id="pref-count-label">0 rules</span>
+                </div>
+                <ul class="detail-list" id="folio-prefs-list"></ul>
+              </div>
+            </section>
+
+            <!-- Tab 3: Tools & Checks -->
+            <section class="folio-view" id="folio-tools" data-active="false">
+              <div class="folio-section mcp-app-section" id="mcp-app-section" hidden>
+                <div class="section-head">
+                  <h3 class="section-title" id="mcp-app-origin-title">External app output</h3>
+                  <button type="button" class="action-link" id="btn-close-mcp-app">Close</button>
+                </div>
+                <div class="mcp-app-origin-bar" id="mcp-app-origin-bar"></div>
+                <div class="chip-row" id="mcp-app-resource-tabs" hidden></div>
+                <iframe
+                  id="mcp-app-frame"
+                  class="mcp-app-frame"
+                  title="Sandboxed external app output"
+                  sandbox="allow-scripts"
+                  referrerpolicy="no-referrer"
+                ></iframe>
+                <div class="mcp-app-msg-bar" id="mcp-app-msg-bar" hidden>
+                  <span id="mcp-app-msg-preview"></span>
+                  <div class="item-actions">
+                    <button type="button" class="chip-btn" id="btn-send-mcp-app-msg">Send as external data</button>
+                    <button type="button" class="action-link" id="btn-dismiss-mcp-app-msg">Dismiss</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Connections</h3>
+                  <button type="button" class="action-link" id="btn-refresh-mcp">Refresh</button>
+                </div>
+                <ul class="detail-list" id="folio-mcp-list"></ul>
+              </div>
+
+              <div class="folio-section" id="permissions-sandbox-section">
+                <div class="section-head">
+                  <h3 class="section-title">Permissions, Folders &amp; Sandbox</h3>
+                  <span class="sandbox-badge mono" id="sandbox-mode-badge" data-mode="app_only">App-layer jail</span>
+                </div>
+
+                <div class="policy-preset-group" id="policy-preset-group" role="group" aria-label="Global safety preset">
+                  <button type="button" class="policy-preset-btn" data-policy-preset="smart_guard" aria-pressed="true">Smart Guard</button>
+                  <button type="button" class="policy-preset-btn" data-policy-preset="ask_all" aria-pressed="false">Ask Every Action</button>
+                  <button type="button" class="policy-preset-btn" data-policy-preset="read_only" aria-pressed="false">Read-Only</button>
+                </div>
+                <p class="section-note" id="policy-narrowed-note" hidden></p>
+
+                <div class="policy-subblock">
+                  <div class="section-head">
+                    <span class="policy-subhead">Extra Folders</span>
+                    <span class="section-sub mono" id="folio-mounts-count">0 mounted</span>
+                  </div>
+                  <ul class="detail-list" id="folio-mounts-list"></ul>
+                  <details class="voice-editor-details" id="add-mount-details">
+                    <summary class="voice-editor-summary">Add folder...</summary>
+                    <form class="voice-editor-body" id="add-mount-form" autocomplete="off">
+                      <div class="inline-form">
+                        <input type="text" id="mount-path-input" class="text-control mono" placeholder="~/code/shared-lib" aria-label="Folder path to mount">
+                        <select id="mount-mode-select" class="select-control" aria-label="Folder access mode">
+                          <option value="ro" selected>Read-only</option>
+                          <option value="rw">Read-write</option>
+                        </select>
+                      </div>
+                      <div class="inline-form">
+                        <input type="text" id="mount-alias-input" class="text-control mono" placeholder="Alias (optional)" maxlength="40" aria-label="Optional folder alias">
+                        <button type="submit" class="btn-inline" id="btn-add-mount">Add folder</button>
+                      </div>
+                      <div class="setup-error" id="mount-form-error" hidden role="alert"></div>
+                    </form>
+                  </details>
+                </div>
+
+                <div class="policy-subblock">
+                  <div class="section-head">
+                    <span class="policy-subhead">Active Rules</span>
+                    <button type="button" class="action-link" id="btn-clear-permissions">Clear session</button>
+                  </div>
+                  <ul class="detail-list" id="folio-permissions-list"></ul>
+                  <details class="voice-editor-details" id="add-rule-details">
+                    <summary class="voice-editor-summary">Add global rule...</summary>
+                    <form class="voice-editor-body" id="add-rule-form" autocomplete="off">
+                      <div class="inline-form">
+                        <select id="rule-effect-select" class="select-control" aria-label="Rule effect">
+                          <option value="deny" selected>Deny</option>
+                          <option value="allow">Allow</option>
+                        </select>
+                        <input type="text" id="rule-pattern-input" class="text-control mono" placeholder="e.g. git push *" aria-label="Command pattern">
+                        <button type="submit" class="btn-inline" id="btn-add-rule">Add</button>
+                      </div>
+                      <div class="setup-error" id="rule-form-error" hidden role="alert"></div>
+                    </form>
+                  </details>
+                </div>
+              </div>
+
+              <div class="folio-section" id="git-changes-section">
+                <div class="section-head">
+                  <h3 class="section-title">Git &amp; Changes</h3>
+                  <div class="item-actions">
+                    <span class="section-sub mono" id="git-status-badge">Checking</span>
+                    <button type="button" class="action-link" id="btn-refresh-git">Refresh</button>
+                  </div>
+                </div>
+                <div class="detail-item" id="git-nonrepo-note" hidden>Not a Git repository. Per-turn diff and undo still work.</div>
+                <div class="git-repo-body" id="git-repo-body" hidden>
+                  <ul class="detail-list" id="git-files-list"></ul>
+
+                  <details class="voice-editor-details" id="git-commit-details">
+                    <summary class="voice-editor-summary">Commit selected...</summary>
+                    <form class="voice-editor-body" id="git-commit-form" autocomplete="off">
+                      <span class="section-sub mono" id="git-selected-count">0 files selected</span>
+                      <input
+                        type="text"
+                        id="git-commit-msg"
+                        class="text-control"
+                        maxlength="200"
+                        placeholder="Short commit message..."
+                        aria-label="Commit message"
+                      >
+                      <div class="inline-actions">
+                        <button type="submit" class="btn-primary btn-compact" id="btn-git-commit">Commit selected</button>
+                        <span class="section-sub" id="git-commit-status"></span>
+                      </div>
+                      <div class="setup-error" id="git-commit-error" hidden role="alert"></div>
+                    </form>
+                  </details>
+
+                  <details class="voice-editor-details" id="git-branch-details">
+                    <summary class="voice-editor-summary">Switch or create branch...</summary>
+                    <form class="voice-editor-body" id="git-branch-form" autocomplete="off">
+                      <div class="chip-row" id="git-branch-chips"></div>
+                      <div class="inline-form">
+                        <input
+                          type="text"
+                          id="git-branch-input"
+                          class="text-control mono"
+                          maxlength="100"
+                          placeholder="feat/my-change"
+                          aria-label="Branch name"
+                        >
+                        <button type="submit" class="btn-inline" id="btn-git-branch">Switch</button>
+                      </div>
+                      <label class="checkbox-inline">
+                        <input type="checkbox" id="chk-git-branch-create">
+                        <span>Create new branch</span>
+                      </label>
+                      <div class="setup-error" id="git-branch-error" hidden role="alert"></div>
+                    </form>
+                  </details>
+                </div>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Skills &amp; Automatic Checks</h3>
+                  <span class="section-sub mono" id="skills-lint-badge">0 skills</span>
+                </div>
+                <ul class="detail-list" id="folio-skills-list"></ul>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">Project Map &amp; Code Check</h3>
+                  <span class="section-sub mono" id="code-audit-badge">Ready</span>
+                </div>
+                <div class="inline-form">
+                  <input type="text" id="terrain-path-input" class="text-control mono" value="." placeholder="Relative path (e.g. . or stratum)" aria-label="Target path">
+                  <button type="button" class="btn-primary" id="btn-run-terrain">Scan Map</button>
+                  <button type="button" class="btn-inline" id="btn-run-audit-code">Check Code</button>
+                </div>
+                <div class="metric-grid" id="code-audit-kpis"></div>
+                <ul class="detail-list" id="code-audit-violations"></ul>
+                <div class="metric-grid" id="terrain-kpis"></div>
+                <pre class="code-viewer mono" id="terrain-markdown-viewer" hidden></pre>
+              </div>
+
+              <div class="folio-section">
+                <div class="section-head">
+                  <h3 class="section-title">UI Preview &amp; Style Rules</h3>
+                  <span class="section-sub mono" id="ui-audit-score-badge">Ready</span>
+                </div>
+                <iframe
+                  id="ui-preview-frame"
+                  class="preview-frame"
+                  title="Sandboxed HTML preview"
+                  sandbox=""
+                  referrerpolicy="no-referrer"
+                  srcdoc="<!doctype html><html><body style='font-family:Georgia,serif;background:#f7f5f0;color:#141413;padding:24px;'><h2>Preview Ready</h2><p>Paste HTML below to inspect in a sandboxed frame and run style checks.</p></body></html>"
+                ></iframe>
+                <div class="inline-actions">
+                  <button type="button" class="btn-primary" id="btn-run-ui-audit">Run Style Check</button>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="chk-use-taste" checked>
+                    <span>Apply saved style rules</span>
+                  </label>
+                </div>
+                <textarea id="ui-html-editor" class="code-textarea mono" rows="5" placeholder="Paste HTML/CSS snippet here to inspect and run style checks..." aria-label="HTML source for style check"></textarea>
+                <ul class="detail-list" id="ui-audit-violations"></ul>
+
+                <div class="inline-form">
+                  <input
+                    type="text"
+                    id="taste-feedback-input"
+                    class="text-control"
+                    placeholder="e.g. Avoid rounded cards and shadows; prefer serif headings and #b84a27 rust"
+                    aria-label="Style feedback"
+                  >
+                  <button type="button" class="btn-inline" id="btn-compile-taste">Save Rule</button>
+                  <button type="button" class="action-link" id="btn-taste-reset">Reset</button>
+                </div>
+                <ul class="detail-list" id="taste-rules-list"></ul>
+              </div>
+
+              <!-- Opt-in Engine Internals (Hidden by Default for Calm Plain-English Chrome) -->
+              <div class="folio-section internals-toggle-row">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="chk-engine-internals">
+                  <span>Engine Internals</span>
+                </label>
+              </div>
+
+              <div class="internals-drawer" id="internals-drawer" hidden>
+                <div class="folio-section">
+                  <div class="section-head">
+                    <h3 class="section-title">Context &amp; Budget Telemetry</h3>
+                    <span class="section-sub mono" id="budget-ledger-file">budget_ledger.json</span>
+                  </div>
+                  <div class="control-row">
+                    <label class="field-label" for="pack-select">Pack</label>
+                    <select id="pack-select" class="select-control mono"></select>
+                  </div>
+                  <div class="metric-grid" id="stack-kpi-grid"></div>
+                  <div class="budget-meter-wrap">
+                    <div class="budget-bar">
+                      <div class="budget-fill" id="budget-bar-fill"></div>
+                    </div>
+                    <div class="budget-stats mono" id="budget-stats-row"></div>
+                  </div>
+                  <div class="sparkline-wrap" id="context-sparkline"></div>
+                </div>
+
+                <div class="folio-section" id="timing-waterfall-section">
+                  <div class="section-head">
+                    <h3 class="section-title">Per-Turn Timing Waterfall</h3>
+                    <span class="section-sub mono" id="timing-header-meta">No turns yet</span>
+                  </div>
+                  <div class="chip-row" id="timing-turn-chips"></div>
+                  <div class="metric-grid" id="timing-kpi-grid"></div>
+                  <div class="waterfall-list" id="timing-waterfall-rows"></div>
+                </div>
+
+                <div class="folio-section" id="usage-history-section">
+                  <div class="section-head">
+                    <h3 class="section-title">Cost &amp; Cache-Hit History</h3>
+                    <span class="section-sub mono" id="usage-summary-meta">Loading</span>
+                  </div>
+                  <div class="metric-grid" id="usage-kpi-grid"></div>
+                  <ul class="detail-list" id="usage-breakdown-list"></ul>
+                </div>
+
+                <div class="folio-section" id="core-prompt-section">
+                  <div class="section-head">
+                    <h3 class="section-title">Core Mechanics Prompt</h3>
+                    <span class="section-sub mono" id="core-prompt-meta">default</span>
+                  </div>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="chk-include-ref-manual" checked>
+                    <span>Include Reference Manual (work tier cache floor)</span>
+                  </label>
+                  <details class="voice-editor-details" id="core-editor-details">
+                    <summary class="voice-editor-summary">Edit core_mechanics.md...</summary>
+                    <div class="voice-editor-body">
+                      <textarea id="core-editor-textarea" class="code-textarea mono" rows="10" aria-label="Core mechanics markdown"></textarea>
+                      <div class="inline-actions">
+                        <button type="button" class="btn-primary" id="btn-save-core">Save core</button>
+                        <button type="button" class="action-link" id="btn-reset-core" hidden>Reset to default</button>
+                        <span class="section-sub" id="core-save-status"></span>
+                      </div>
+                      <ul class="detail-list" id="core-lint-list"></ul>
+                    </div>
+                  </details>
+                </div>
+
+                <div class="folio-section">
+                  <h3 class="section-title">Raw Prefix &amp; Context</h3>
+                  <pre class="code-viewer mono" id="folio-bridge-viewer"></pre>
+                  <pre class="code-viewer mono" id="zone-a-viewer"></pre>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Instant Cmd+K Quick Switcher Palette (0Hz hidden at rest) -->
+  <div class="cmdk-backdrop" id="cmdk-backdrop" hidden>
+    <div class="cmdk-dialog" id="cmdk-dialog" role="dialog" aria-modal="true" aria-label="Quick switcher">
+      <div class="cmdk-input-row">
+        <input
+          type="text"
+          id="cmdk-input"
+          class="cmdk-input"
+          placeholder="Search history, threads, topics, workspaces, or actions..."
+          aria-label="Quick switcher and global search"
+          autocomplete="off"
+        >
+        <span class="section-sub mono">Esc</span>
+      </div>
+      <ul class="cmdk-list" id="cmdk-list" role="listbox"></ul>
+    </div>
+  </div>
+
+  <!-- First-Run & Connection Setup Sheet (0Hz hidden unless needed or opened via Working Preferences) -->
+  <div class="setup-backdrop" id="onboarding-backdrop" hidden>
+    <form class="setup-dialog" id="onboarding-form" role="dialog" aria-modal="true" aria-labelledby="onboarding-title" autocomplete="off" novalidate>
+      <header class="setup-head">
+        <div>
+          <h2 class="setup-title" id="onboarding-title">Set up Stratum</h2>
+          <p class="setup-sub" id="onboarding-subtitle">Connect your API key, set a spending cap, and pick a starting voice.</p>
+        </div>
+        <span class="workspace-pill mono" id="onboarding-workspace-pill">workspace</span>
+      </header>
+
+      <div class="setup-body">
+        <div class="setup-field">
+          <div class="section-head">
+            <label class="section-title" for="onboarding-provider-select">Provider &amp; Model</label>
+            <span class="section-sub mono" id="onboarding-cache-badge"></span>
+          </div>
+          <div class="inline-form">
+            <select id="onboarding-provider-select" class="select-control" aria-label="Model provider">
+              <option value="gemini">Gemini</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="ollama">Ollama (local)</option>
+              <option value="lmstudio">LM Studio (local)</option>
+            </select>
+            <input
+              type="text"
+              id="onboarding-model-input"
+              class="text-control mono"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Model name"
+              aria-label="Model name"
+            >
+          </div>
+        </div>
+
+        <div class="setup-field" id="onboarding-baseurl-field" hidden>
+          <div class="section-head">
+            <label class="section-title" for="onboarding-baseurl-input">Local server URL</label>
+            <span class="section-sub mono">Loopback only</span>
+          </div>
+          <input
+            type="url"
+            id="onboarding-baseurl-input"
+            class="text-control mono"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="http://127.0.0.1:11434/v1"
+            aria-label="Local server URL"
+          >
+        </div>
+
+        <div class="setup-field" id="onboarding-key-field">
+          <div class="section-head">
+            <label class="section-title" for="onboarding-key-input" id="onboarding-key-label">Gemini API key</label>
+            <span class="section-sub mono" id="onboarding-key-status">Not set</span>
+          </div>
+          <input
+            type="password"
+            id="onboarding-key-input"
+            class="text-control mono"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Paste your Gemini API key"
+          >
+          <p class="section-note" id="onboarding-key-hint">Saved in your OS keychain, never in your workspace.</p>
+        </div>
+
+        <div class="setup-field">
+          <div class="section-head">
+            <label class="section-title" for="onboarding-cap-input">Spending cap (USD)</label>
+            <div class="chip-row" id="onboarding-cap-presets" role="group" aria-label="Quick spending cap presets">
+              <button type="button" class="chip-btn mono" data-onboarding-cap="5">$5</button>
+              <button type="button" class="chip-btn mono" data-onboarding-cap="10">$10</button>
+              <button type="button" class="chip-btn mono" data-onboarding-cap="25">$25</button>
+            </div>
+          </div>
+          <div class="setup-cap-row">
+            <span class="setup-cap-prefix mono" aria-hidden="true">$</span>
+            <input
+              type="number"
+              id="onboarding-cap-input"
+              class="text-control mono"
+              min="0.5"
+              max="10000"
+              step="0.5"
+              value="20"
+              aria-label="Spending cap in US dollars"
+            >
+            <span class="section-sub">USD hard limit</span>
+          </div>
+        </div>
+
+        <div class="setup-field">
+          <div class="section-head">
+            <h3 class="section-title">Assistant Voice</h3>
+            <span class="section-sub">Change anytime in Working Preferences</span>
+          </div>
+          <div class="voice-preset-list" id="onboarding-voice-list" role="radiogroup" aria-label="Starting assistant voice"></div>
+        </div>
+
+        <div class="setup-error" id="onboarding-error" hidden role="alert"></div>
+      </div>
+
+      <footer class="setup-footer">
+        <button type="button" class="action-link" id="btn-onboarding-secondary">Explore offline</button>
+        <button type="submit" class="btn-primary" id="btn-onboarding-submit">Start</button>
+      </footer>
+    </form>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+{
+  "slug": "diff-review-discipline",
+  "title": "Risk-First Diff & Verification Reporting",
+  "version": 1,
+  "status": "durable",
+  "priority": 65,
+  "triggers": {
+    "keywords": ["review diff", "pr summary", "change summary", "audit changes", "code review"],
+    "anti_triggers": ["brainstorm only"],
+    "file_globs": [],
+    "min_score": 2
+  },
+  "conflicts_with": [],
+  "zone_a_rules": {
+    "attractors": [
+      "Open with the verdict and highest-risk finding first, followed by exact file paths and test exit codes."
+    ],
+    "repellors": [
+      "Never hide breaking changes below minor style notes or leave unresolved TODO placeholders."
+    ]
+  },
+  "workflow_steps": [
+    "1. Inspect modified files and test results before summarizing.",
+    "2. Order findings by severity and list exact modified paths and verification counts.",
+    "3. Confirm zero em dashes and zero placeholder stubs."
+  ],
+  "mechanical_gate": {
+    "kind": "regex_check",
+    "target": "draft_text",
+    "params": {
+      "must_match": ["(?:verdict|risk|files|tests)"],
+      "must_not_match": ["\\bTODO_PLACEHOLDER\\b"],
+      "forbid_em_dash": true
+    },
+    "blocking": true
+  },
+  "scars": [],
+  "stats": {
+    "use_count": 0,
+    "pass_count": 0,
+    "fail_count": 0,
+    "friction_hits": 0,
+    "last_used": null,
+    "created_at": "2026-11-26T00:00:00Z",
+    "expires_days": 30
+  }
+}

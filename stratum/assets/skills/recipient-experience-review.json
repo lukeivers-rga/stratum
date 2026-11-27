@@ -1,0 +1,43 @@
+{
+  "slug": "recipient-experience-review",
+  "title": "Unanchored Recipient-Experience Check",
+  "version": 1,
+  "status": "durable",
+  "priority": 60,
+  "triggers": {
+    "keywords": ["recipient review", "recipient check", "polish presentation", "executive memo", "external draft"],
+    "anti_triggers": ["raw dump only"],
+    "file_globs": [],
+    "min_score": 2
+  },
+  "conflicts_with": [],
+  "zone_a_rules": {
+    "attractors": [
+      "Audit complex deliverables from a cold, unanchored reader perspective using scoped Working Preferences."
+    ],
+    "repellors": [
+      "Never inject personal preferences into generation prompts or alter verified numbers during presentation polish."
+    ]
+  },
+  "workflow_steps": [
+    "1. Produce the complete technically verified draft first.",
+    "2. Run the unanchored Recipient-Experience Review Stack with zero generator thought history.",
+    "3. Surface any blindside callout or bounded presentation revision while keeping the original draft inspectable."
+  ],
+  "mechanical_gate": {
+    "kind": "review_stack",
+    "target": "draft_text",
+    "params": {"unanchored": true},
+    "blocking": false
+  },
+  "scars": [],
+  "stats": {
+    "use_count": 0,
+    "pass_count": 0,
+    "fail_count": 0,
+    "friction_hits": 0,
+    "last_used": null,
+    "created_at": "2026-11-26T00:00:00Z",
+    "expires_days": 30
+  }
+}

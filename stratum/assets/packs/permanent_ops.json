@@ -1,0 +1,45 @@
+{
+  "slug": "permanent_ops",
+  "title": "Infinite Permanent Thread Routing, Cross-Topic Bridge & Lossless Folding",
+  "domain": "operations",
+  "status": "durable",
+  "keywords": [
+    "permanent thread",
+    "conversation",
+    "topic routing",
+    "cross-topic",
+    "folding",
+    "memory",
+    "long horizon",
+    "operations"
+  ],
+  "attractors": [
+    "Separate the permanent append-only Human Timeline (events.jsonl) from compact Topic-Scoped Virtual Contexts (topics/<topic_id>.json).",
+    "Maintain a compact Cross-Topic Bridge carrying the last 4 global turns plus every active pinned constraint and decision across all topics.",
+    "Run silent per-topic lossless 5-section checkpoint folding whenever a topic crosses the high-water token threshold so peak working context stays flat O(1)."
+  ],
+  "repellors": [
+    "Never concatenate unrelated project histories into one unbounded monolithic prompt window.",
+    "Never drop verbatim numeric ceilings, dates, or cross-project rules during rolling compaction.",
+    "Never mutate or truncate the append-only Human Timeline when folding a topic context."
+  ],
+  "triggers": [
+    "Cross-Topic Callback Trigger: whenever a turn references an earlier project or turn constraint, pull the verbatim entry from the Cross-Topic Bridge pinned constraint ledger.",
+    "Topic Drift Trigger: route distinct subjects into isolated topic files automatically via explicit tags, project mentions, or keyword overlap.",
+    "High-Water Fold Trigger: when a single topic exceeds fold_tokens, distill older topic turns through the 5-section lossless sidecar distiller while preserving recent tail turns."
+  ],
+  "failure_modes": [
+    "Losing an early-turn budget cap or architectural constraint after several compaction cycles.",
+    "Letting working context grow linearly with total conversation length across 30+ turns.",
+    "Routing a cross-project callback into the wrong project history and polluting both contexts."
+  ],
+  "verification": [
+    "Append-only events.jsonl preserves 100% of user and assistant turns across all folds.",
+    "Cross-topic constraint recall retains exact verbatim constraints across 30+ turns and multiple topic switches.",
+    "Peak working context stays bounded near the fold ceiling instead of growing linearly."
+  ],
+  "created_at": "2026-11-25T00:00:00Z",
+  "last_used": null,
+  "use_count": 0,
+  "expires_days": 30
+}

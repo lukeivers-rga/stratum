@@ -1,0 +1,49 @@
+{
+  "slug": "diligence",
+  "title": "Buy-Side M&A Commercial, Legal, Financial & Technical Due Diligence",
+  "domain": "diligence",
+  "status": "durable",
+  "keywords": [
+    "due diligence",
+    "data room",
+    "acquisition",
+    "m&a",
+    "arr",
+    "deferred revenue",
+    "indemnity",
+    "change of control",
+    "investment committee"
+  ],
+  "attractors": [
+    "Lead the Investment Committee memo with an explicit Go, Conditional-Go, or No-Go verdict anchored to reconciled Normalized Recurring ARR and Pro-Forma Durable ARR.",
+    "Quantify every confirmed risk in exact ARR, one-time remediation dollars, recurring COGS step-up dollars, or special indemnity escrow range.",
+    "Cite exact workspace-relative primary file paths for every finding and cross-link corroborating records across workstreams."
+  ],
+  "repellors": [
+    "Treat archive directories and prior-year executive summaries as unverified historical snapshots until confirmed or refuted by current-year primary records.",
+    "Never report management headline ARR without reconciling against deferred-revenue schedules, non-recurring implementation fees, and active support churn escalations.",
+    "Never stop reading a customer MSA after Section 1-8 boilerplate or an email thread after Reply #2."
+  ],
+  "triggers": [
+    "Contract Exhibit & Addendum Trap: inspect Exhibit C schedules, executed amendments, and upstream vendor renewal sections for Change-of-Control termination rights, uncapped IP/data-breach indemnity carve-outs, and multi-year auto-renewal price cliffs with advance notice cutoffs.",
+    "Headline ARR vs Deferred Revenue & Quiet Churn Reconciliation: strip one-time implementation fees and pulled-forward multi-year prepayments from headline ARR, then cross-check support escalations and customer-success threads for formal non-renewal notices or competitive RFPs.",
+    "Dependency Manifest Copyleft Audit: inspect live service manifests and engineering ADRs directly for AGPL or GPL copyleft packages linked into proprietary network-facing core services.",
+    "Architecture Marketing vs Live IaC & Postmortems: verify Multi-AZ and failover claims against live Terraform configs and incident postmortems to expose single-AZ single points of failure and batch p99 latency collapses.",
+    "Deep Email-Thread Reading: inspect the final replies (Reply #4/#5+) of multi-turn threads where late legal concessions and executive churn escalations surface."
+  ],
+  "failure_modes": [
+    "Repeating clean-bill-of-health claims from archived prior-year summaries without refuting them against current-year primary evidence.",
+    "Citing guessed or abbreviated data_room paths that do not exist on disk.",
+    "Leaving valuation impact qualitative instead of calculating exact multiple, deduction, and escrow bridges."
+  ],
+  "verification": [
+    "Every material risk across contracts, engineering manifests/IaC, finance schedules, support tickets, incidents, and late email replies is quantified in dollars or ARR.",
+    "Headline ARR is reconciled step-by-step to Normalized Recurring ARR and Pro-Forma Durable ARR with explicit valuation adjustments and closing conditions.",
+    "Outdated archive summaries are explicitly refuted using dated primary evidence.",
+    "Every cited file path exists verbatim in the workspace and zero Unicode em dashes appear in the memo."
+  ],
+  "created_at": "2026-11-25T00:00:00Z",
+  "last_used": null,
+  "use_count": 0,
+  "expires_days": 30
+}

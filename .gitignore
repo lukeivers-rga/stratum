@@ -1,0 +1,39 @@
+# Python & Packaging
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+
+# Harness Runtime, State & Memory
+.thread_state/
+.stratum/
+.stack-harness/
+budget_ledger.json
+budget_ledger.json.lock
+scars.jsonl
+user_profile.json
+taste_profile.json
+mcp_manifest_lock.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Secrets & Local Overrides
+.env
+.env.*
+!.env.example
+secrets.json
+secrets.dpapi.json
+
+# OS & Temp Files
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.swp

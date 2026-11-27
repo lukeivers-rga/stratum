@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip build
+          python -m pip install -e ".[dev]"
+
+      - name: Run offline pytest suite ($0.00 live API spend)
+        run: pytest -q tests
+
+      - name: Run Python AST architecture gate (100/100)
+        run: python -m stratum audit-code stratum
+
+      - name: Run UI HTML/CSS repellor gate (100/100 standalone and combined)
+        run: |
+          python -c '
+          from pathlib import Path
+          from stratum.gates import audit_ui_html
+          web = Path("stratum/web")
+          html = (web / "index.html").read_text(encoding="utf-8")
+          css = (web / "styles.css").read_text(encoding="utf-8")
+          r1 = audit_ui_html(html)
+          r2 = audit_ui_html(f"<style>{css}</style>\n{html}")
+          assert r1.passed and r1.ui_gate_score == 100, r1
+          assert r2.passed and r2.ui_gate_score == 100, r2
+          print(f"UI Audit PASS: standalone={r1.ui_gate_score}/100 combined={r2.ui_gate_score}/100")
+          '
+
+      - name: Lint skill packs, check frontend ES modules, and run JS state-machine tests
+        run: |
+          python -m stratum skills lint
+          for f in stratum/web/js/*.js; do node --check "$f"; done
+          node --test tests/test_ui_machines.mjs
+
+      - name: Check zero em dashes and zero personal paths
+        run: |
+          python -c '
+          import re
+          from pathlib import Path
+          home_re = re.compile(r"/Users/[A-Za-z0-9._-]+/|C:\\\\Users\\\\[A-Za-z0-9._-]+\\\\")
+          bad = []
+          for p in Path(".").rglob("*"):
+              if not p.is_file():
+                  continue
+              if any(seg in {".git", ".venv", "__pycache__", ".pytest_cache", "dist", "build"} for seg in p.parts):
+                  continue
+              if p.suffix.lower() not in {".py", ".js", ".css", ".html", ".md", ".toml", ".yml", ".yaml", ".json"}:
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              if "\u2014" in txt:
+                  bad.append((str(p), "em-dash"))
+              if home_re.search(txt) and not p.parts[0] == "tests":
+                  bad.append((str(p), "personal-path"))
+          assert not bad, f"Hygiene failures: {bad}"
+          print("Hygiene check PASS")
+          '
+
+      - name: Build wheel and run isolated import smoke test
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m build --wheel --outdir dist_ci
+          python -m venv /tmp/wheel_smoke_venv
+          /tmp/wheel_smoke_venv/bin/pip install dist_ci/*.whl
+          cd /tmp && /tmp/wheel_smoke_venv/bin/python -c '
+          from pathlib import Path
+          import stratum
+          from stratum.assets import resolve_asset_dir
+          assert stratum.__version__ == "1.0.0"
+          assert resolve_asset_dir("packs").is_dir()
+          assert resolve_asset_dir("prompts").is_dir()
+          assert resolve_asset_dir("skills").is_dir()
+          assert (Path(stratum.__file__).parent / "web" / "js" / "app.js").is_file()
+          print("Wheel smoke test PASS:", stratum.__version__)
+          '
+          cd /tmp && /tmp/wheel_smoke_venv/bin/stratum terrain . && /tmp/wheel_smoke_venv/bin/stratum skills lint
