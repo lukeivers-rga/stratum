@@ -7,7 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from google.genai._gaos.types.interactions import CreateModelInteraction
+try:
+    from google.genai._gaos.types.interactions import CreateModelInteraction
+except ImportError:
+    CreateModelInteraction = None  # type: ignore[assignment,misc]
 
 from stratum.approvals import ApprovalGate
 from stratum.command_classifier import CommandRiskClassifier
@@ -30,7 +33,6 @@ from stratum.sandbox import detect_sandbox_mode
 from stratum.server import HarnessServerState
 from stratum.server_preview import evaluate_turn_gate
 from stratum.server_streams import _make_chat_event_handler
-from stratum.taste import TasteProfile, compile_editorial_feedback
 from stratum.tools import WorkspaceTools
 
 
@@ -384,10 +386,10 @@ def test_bug3_offline_os_sandboxed_python_inline_and_honest_approval_timeout(
         assert err_big is False and "\n2" in out_big
 
         # Outside real kernel OS sandbox (app_only), python3 -c remains strictly Tier-2 gated
-        monkeypatch.setattr("stratum.tools_exec.detect_sandbox_mode", lambda: ("app_only", "App-layer jail"))
+        monkeypatch.setattr("stratum.tools.detect_sandbox_mode", lambda: ("app_only", "App-layer jail"))
         out_app, err_app = tools_ok.run_command("python3 -c 'print(2)'")
         assert err_app is True and "APPROVAL_DENIED_BY_USER" in out_app
-        monkeypatch.setattr("stratum.tools_exec.detect_sandbox_mode", lambda: (sbx_mode, "OS sandbox"))
+        monkeypatch.setattr("stratum.tools.detect_sandbox_mode", lambda: (sbx_mode, "OS sandbox"))
 
         # Without offline mode (disable_web_search=False), python3 -c remains strictly Tier-2 gated
         ws_net = tmp_path / "ws_net"
@@ -408,7 +410,7 @@ def test_bug3_offline_os_sandboxed_python_inline_and_honest_approval_timeout(
         assert err_uc is True and "APPROVAL_DENIED_BY_USER" in out_uc
 
 
-def test_bug4_no_default_editorial_studio_taste_injection_in_unrelated_workspaces(tmp_path: Path) -> None:
+def test_bug4_no_taste_or_editorial_studio_injection_in_runtime_state(tmp_path: Path) -> None:
     ws = tmp_path / "erdos_math_ws"
     ws.mkdir()
     rt = HarnessServerState(
@@ -417,16 +419,14 @@ def test_bug4_no_default_editorial_studio_taste_injection_in_unrelated_workspace
         config_dir=tmp_path / "cfg_math",
         backend_factory=lambda: None,  # type: ignore[arg-type]
     )
-    assert rt.taste_profile.is_configured() is False
+    assert not hasattr(rt, "taste_profile")
     snap = rt.snapshot_state()
-    assert snap["taste"]["name"] == "none"
-    assert snap["taste"]["enabled"] is False
-    assert snap["taste_zone_a"] == ""
-    from stratum.http_routes import GET_EXACT_ROUTES
-    get_taste = GET_EXACT_ROUTES["/api/taste"](rt, {})
-    assert get_taste["taste"]["name"] == "none"
-    assert get_taste["taste"]["enabled"] is False
-    assert get_taste["zone_a_block"] == ""
+    assert "taste" not in snap
+    assert "taste_zone_a" not in snap
+    from stratum.http_routes import GET_EXACT_ROUTES, POST_EXACT_ROUTES
+    assert "/api/taste" not in GET_EXACT_ROUTES
+    assert "/api/taste" not in POST_EXACT_ROUTES
+    assert "/api/audit-ui" not in POST_EXACT_ROUTES
     snap_blob = json.dumps(snap).lower()
     assert "editorial-studio" not in snap_blob
     assert "#f7f3ea" not in snap_blob
@@ -438,19 +438,3 @@ def test_bug4_no_default_editorial_studio_taste_injection_in_unrelated_workspace
     assert "#f7f3ea" not in ops_low
     assert "newsreader" not in ops_low
     assert "live dual-pole taste profile" not in ops_low
-
-    compiled_ui = rt.compile_active_stack("ui_repellor")
-    ui_low = compiled_ui["system_instruction"].lower()
-    assert "editorial-studio" not in ui_low
-    assert "#f7f3ea" not in ui_low
-    assert "live dual-pole taste profile" not in ui_low
-
-    # Explicit user taste compilation still works cleanly and activates is_configured()
-    prof = TasteProfile(name="custom-ui")
-    compile_editorial_feedback(prof, "Ban drop shadows; love #b84a27 rust accent.")
-    assert prof.is_configured() is True
-    rt.taste_profile = prof
-    rt.save_taste_profile()
-    snap2 = rt.snapshot_state()
-    assert snap2["taste"]["enabled"] is True
-    assert "b84a27" in snap2["taste_zone_a"].lower()

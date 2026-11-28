@@ -4,7 +4,7 @@ Key invariants:
   - Preserves frozen `system_instruction`, `base_prefix_steps`, and Step 0 (`initial_step`)
     byte-identically across every intra-turn tool hop and phase fold so Tier-1/Tier-2
     implicit KV-caching stays intact.
-  - Supports mid-stream `SteerQueue`, `CancellationToken`, `SpinCycleBreaker`, and
+  - Supports mid-stream `SteerQueue`, `CancellationToken`, `ProgressCircuitBreaker`, and
     bounded (max 1) mechanical Skill Gate self-repair.
   - Records lossless raw tool trace entries for archiving under `.thread_state/traces/`.
 """
@@ -119,9 +119,6 @@ def make_flash_lite_distiller(
     return _distill
 
 
-SpinCycleBreaker = ProgressCircuitBreaker
-
-
 class PhaseFoldingController:
     """Real-physics lossless phase-folding context controller (`S_stack_phase`).
 
@@ -154,7 +151,7 @@ class PhaseFoldingController:
         self.cooldown_steps = int(cooldown_steps)
         self.min_tool_calls_before_fold = int(min_tool_calls_before_fold)
         self._distiller = distiller
-        self._on_event = on_event
+        self.on_event = on_event
         self.taint_level: TrustTier = TrustTier(max(0, min(3, int(taint_level))))
 
         self._task_prompt: str = ""
@@ -410,7 +407,7 @@ class PhaseFoldingController:
         self.last_fold_aborted = False
         if enforce_inflation_guard and source_tokens > 0 and (not res.summary_text.strip() or folded_tokens >= source_tokens):
             self.last_fold_aborted = True
-            emit_event(self._on_event, "fold_aborted", phase=new_phase, reason="inflated_token_count", source_tokens=source_tokens, folded_tokens=folded_tokens)
+            emit_event(self.on_event, "fold_aborted", phase=new_phase, reason="inflated_token_count", source_tokens=source_tokens, folded_tokens=folded_tokens)
             res.aborted_inflation = True
             return res
         self._phase = new_phase
@@ -424,10 +421,15 @@ class PhaseFoldingController:
         self._phase_tool_count = 0
         self._phase_raw_chars = 0
         emit_event(
-            self._on_event, "fold", phase=new_phase, reason=reason, fold_count=self.phase_folds,
+            self.on_event, "fold", phase=new_phase, reason=reason, fold_count=self.phase_folds,
             distiller=res.model, cost_usd=round(res.cost_usd, 6), wall_ms=round(res.wall_ms, 2),
         )
         return res
+
+    @property
+    def phase_steps(self) -> list[dict[str, Any]]:
+        """Public access to the current active phase step list."""
+        return self._phase_steps
 
     def build_request_input(self) -> list[dict[str, Any]]:
         if self._pending_fold_reason is not None:

@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from stratum import contracts, contracts_runtime
+from stratum import contracts
 from stratum.budget import BudgetLedger, BudgetedBackend, LLMCallResponse, TokenUsage
 from stratum.counterweights import resolve_counterweight_lenses, run_counterweights
 from stratum.engine import make_model_output_step, make_user_step
@@ -562,9 +562,8 @@ def test_counterweights_parallel_kv_cache_budget_partial_failure_and_foldback(tm
 
 
 def test_dead_stage4_stubs_removed_and_legacy_json_normalized() -> None:
-    assert not hasattr(contracts_runtime, "CounterweightSpec")
     assert not hasattr(contracts, "CounterweightSpec")
-    assert "counterweights" not in contracts_runtime.StageSpec.__dataclass_fields__
+    assert "counterweights" not in contracts.StageSpec.__dataclass_fields__
     assert len(resolve_counterweight_lenses(None)) == 3
 
     # Legacy persisted StackNode JSON with removed literals loads cleanly without crashing

@@ -1,7 +1,7 @@
 // Level 2: Daily-driver multi-line composer, draft persistence, prompt recall/reuse,
 // direct composer Stop control, workspace file picker, drag-and-drop & paste attachments (P1).
 
-import { MEDIA_MAX_TURN_ITEMS, classifyLocalFile, escapeHtml, extractClipboardFiles, formatSafeToken } from "./format.js";
+import { LARGE_PASTE_THRESHOLD, MEDIA_MAX_TURN_ITEMS, classifyLocalFile, escapeHtml, extractClipboardFiles, formatSafeToken } from "./format.js";
 import {
   apiJson,
   clearError,
@@ -16,8 +16,6 @@ import {
   state,
   updateWhisperBar,
 } from "./store.js";
-
-const LARGE_PASTE_THRESHOLD = 4000;
 
 export function autoResizeTextarea(el, maxPx) {
   if (!el) return;
@@ -301,17 +299,11 @@ export async function attachLocalFileObject(file, opts) {
   try {
     const text = await file.text();
     if (!text.trim()) { reportErr("Selected file is empty."); return; }
-    const data = await apiJson("/api/memory/attach", {
-      method: "POST",
-      body: JSON.stringify({
-        source_type: "text",
-        title: name,
-        content: text,
-        thread_id: state.activeThreadId || "main",
-        node_id: state.viewTopic || "",
-        pin_to_topic: true,
-        ephemeral: Boolean(state.ephemeralMode),
-      }),
+    const data = await hooks.attachContextNote({
+      source_type: "text",
+      title: name,
+      content: text,
+      pin_to_topic: true,
     });
     const note = data && data.note;
     if (note && note.note_id && !state.pendingAttachments.some((x) => x.note_id === note.note_id)) {
@@ -325,12 +317,6 @@ export async function attachLocalFileObject(file, opts) {
         est_tokens: Math.max(1, Math.round(text.length / 4)),
       });
       if (hooks.renderComposerAttachments) hooks.renderComposerAttachments();
-    }
-    if (data && data.memory) {
-      state.memoryData = data.memory;
-      if (state.folioOpen && state.folioMode === "inspect" && state.folioTab === "memory" && hooks.renderFolioMemory) {
-        hooks.renderFolioMemory();
-      }
     }
     if (hooks.closeAttachPopover) hooks.closeAttachPopover();
     updateWhisperBar("Attached " + name);

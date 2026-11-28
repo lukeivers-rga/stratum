@@ -18,7 +18,8 @@ from stratum.engine import (
     TokenUsage,
     make_model_output_step,
 )
-from stratum.folding import AgentLoopRunner, DistillResult, PhaseFoldingController, SpinCycleBreaker
+from stratum.fold_physics import ProgressCircuitBreaker
+from stratum.folding import AgentLoopRunner, DistillResult, PhaseFoldingController
 from stratum.permanent_thread import PermanentThreadEngine
 from stratum.stacks import PackRegistry, StackPrefixCache
 from stratum.tools import WorkspaceTools
@@ -190,8 +191,8 @@ def test_spin_cycle_breaker_and_midstream_steer_and_cancel(tmp_path: Path) -> No
     ws = tmp_path / "ws"
     ws.mkdir()
 
-    # 1. ProgressCircuitBreaker (SpinCycleBreaker alias) halts repeated identical calls at 3x.
-    breaker = SpinCycleBreaker()
+    # 1. ProgressCircuitBreaker halts repeated identical calls at 3x.
+    breaker = ProgressCircuitBreaker()
     h1, halt1 = breaker.record("read_file", {"path": "missing.py"}, "ERROR: File not found", is_error=True)
     assert h1 is None and not halt1
     h2, halt2 = breaker.record("read_file", {"path": "missing.py"}, "ERROR: File not found", is_error=True)
@@ -248,19 +249,9 @@ def test_spin_cycle_breaker_and_midstream_steer_and_cancel(tmp_path: Path) -> No
     assert len(c_backend.calls) == 1
 
 
-def test_rehome_turn_pointer_move_index_visible_and_legacy_topics_upgrade(tmp_path: Path) -> None:
+def test_rehome_turn_pointer_move_and_index_visible(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
-    # Seed a legacy Stage 1 topics/legacy_proj.json to verify transparent upgrade loading.
-    legacy_dir = state_dir / "topics"
-    legacy_dir.mkdir(parents=True)
-    (legacy_dir / "legacy_proj.json").write_text(
-        json.dumps({"topic_id": "legacy_proj", "title": "Legacy Proj", "turn_count": 2, "steps": []}),
-        encoding="utf-8",
-    )
-
     eng = PermanentThreadEngine(state_dir)
-    assert "legacy_proj" in eng.nodes
-    assert eng.nodes["legacy_proj"].index_visible is True
 
     fake = _ScriptedBackend([])
     r1 = eng.send_turn("[topic:billing] Review invoice schema.", backend=fake)

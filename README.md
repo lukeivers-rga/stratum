@@ -24,12 +24,15 @@ flowchart LR
 ## Quick Start
 
 ```bash
-# Run the localhost Web UI in any workspace (uvx or pip)
+# Run the localhost Web UI in any workspace (zero required third-party deps)
 uvx --from stratum-ai stratum serve --workspace .
 
-# Or install from PyPI / source
+# Or install from PyPI / source (Anthropic, OpenAI, OpenRouter, Ollama, LM Studio)
 pip install stratum-ai
 stratum serve --workspace .
+
+# Add the optional Gemini SDK extra if using Google Gemini models
+pip install "stratum-ai[gemini]"
 ```
 
 First run opens a browser setup sheet where you pick a provider (Gemini, Anthropic, OpenAI, OpenRouter, or zero-cost local Ollama / LM Studio), optionally store your key in your OS secret store (macOS Keychain, Linux Secret Service, Windows DPAPI, or `0600` local file fallback), and set a hard USD spending cap.
@@ -67,7 +70,8 @@ stratum budget
    - Kernel-level subprocess confinement on macOS (`sandbox-exec`) and Linux (`bwrap`), out-of-workspace state storage (`~/.local/state/stratum/<sha16>/`), permanent hard-blocks on credential directories (`~/.ssh`, `~/.aws`, `.env*`, `.git`), and `--offline` air-gapped research mode.
    - Content-hashed per-turn file snapshots with unified diffs and atomic `sha256` optimistic-concurrency rollback (works even outside Git repos), plus safe human-triggered Git branch/commit controls.
    - Dual-role MCP support: connect external stdio/HTTP MCP servers or expose `stratum mcp-server` to external tools.
-   - Pure-stdlib HTTP/SSE transport for Anthropic, OpenAI, OpenRouter, Ollama, and LM Studio (currently only `google-genai >= 3.5.0` is a third-party dependency).
+   - Pure-stdlib runtime with zero required third-party dependencies (`dependencies = []`) for Anthropic, OpenAI, OpenRouter, Ollama, and LM Studio; `google-genai >= 3.5.0` is an optional extra (`pip install "stratum-ai[gemini]"`).
+   - Budget-aware execution (`budget.py`, `folding.py`): clamps per-call `max_output_tokens` dynamically to remaining USD headroom, injects a wrap-up nudge at 85% budget utilization, and persists partial deliverables cleanly if a hard cap triggers mid-loop.
 
 ## Evaluations: Controlled Ablations & Real Failure Lessons
 

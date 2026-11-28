@@ -386,7 +386,7 @@ export function renderSidebar() {
   const older = [];
   allNodes.forEach((t) => {
     if (t.visibility === "ephemeral" || t.relation === "relay_stage") return;
-    const updatedMs = t.last_updated ? Date.parse(t.last_updated) : nowMs;
+    const updatedMs = t.last_active_at ? Date.parse(t.last_active_at) : nowMs;
     const isOld = !Number.isNaN(updatedMs) && nowMs - updatedMs > sevenDaysMs && !t.pinned_to_index;
     if (t.index_visible && !isOld) visible.push(t);
     else older.push(t);

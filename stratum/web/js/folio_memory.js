@@ -302,10 +302,7 @@ export async function refreshStaleArtifact(noteId) {
   clearError();
   state.memoryBusy = true;
   try {
-    const data = await apiJson("/api/memory/attach", {
-      method: "POST",
-      body: JSON.stringify({ source_type: "file", refresh_note_id: noteId, thread_id: state.activeThreadId || "main", node_id: state.viewTopic || "" }),
-    });
+    const data = await hooks.attachContextNote({ source_type: "file", refresh_note_id: noteId });
     if (data && data.memory) state.memoryData = data.memory;
     renderFolioMemory();
     updateWhisperBar("Refreshed reference from disk");
@@ -383,7 +380,7 @@ export async function submitAttachment() {
   state.attachBusy = true;
   if (dom.btnAttachSubmit) dom.btnAttachSubmit.disabled = true;
   try {
-    const data = await apiJson("/api/memory/attach", { method: "POST", body: JSON.stringify(body) });
+    const data = await hooks.attachContextNote(body);
     const note = data && data.note;
     if (note && note.note_id && !state.pendingAttachments.some((x) => x.note_id === note.note_id)) {
       const byteLen = Number((body.content && body.content.length) || note.byte_len || note.char_len || 0);
@@ -401,10 +398,6 @@ export async function submitAttachment() {
           };
       state.pendingAttachments.push(entry);
       renderComposerAttachments();
-    }
-    if (data && data.memory) {
-      state.memoryData = data.memory;
-      if (state.folioOpen && state.folioMode === "inspect" && state.folioTab === "memory") renderFolioMemory();
     }
     if (dom.attachPathInput) dom.attachPathInput.value = "";
     if (dom.attachTitleInput) dom.attachTitleInput.value = "";

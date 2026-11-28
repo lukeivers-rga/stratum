@@ -1,14 +1,14 @@
-"""Super-Thread Container Store & Zero-Loss Migration (`state_dir/threads/<thread_id>/`).
+"""Super-Thread Container Store (`state_dir/threads/<thread_id>/`).
 
 Organizes long-lived permanent super-conversations per workspace while keeping workspace-shared
-artifacts (`budget_ledger.json`, `scars.jsonl`, `user_profile.json`, `taste_profile.json`,
+artifacts (`budget_ledger.json`, `scars.jsonl`, `user_profile.json`,
 `mcp_manifest_lock.json`, `skills/`) at the `state_dir/` root.
 
 Security invariants:
   - Strict `thread_id` allowlist (`^[a-z0-9][a-z0-9_-]{0,47}$`) + `realpath` containment inside
     `state_dir/threads/` on every lookup, mutation, and trace read.
   - Zero auto-creation of arbitrary thread directories from chat or trace endpoints.
-  - Symlinks rejected during legacy migration and trace resolution.
+  - Symlinks rejected during trace resolution.
   - Titles sanitized via `strip_bidi_and_control()`, max 80 chars, zero Unicode em dashes.
 """
 from __future__ import annotations
@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from stratum.contracts import ActiveRunRegistry, now_iso_utc, strip_bidi_and_control
+from stratum.fs_atomic import atomic_write_json
 from stratum.permanent_thread import PermanentThreadEngine
 from stratum.security import is_within as _is_within
 
@@ -33,14 +34,6 @@ logger = logging.getLogger(__name__)
 THREAD_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 ALLOWED_THREAD_ORIGINS = frozenset({"root", "promoted_node", "merged_topics"})
 MAX_THREAD_TITLE_CHARS = 80
-_LEGACY_ITEMS: tuple[str, ...] = (
-    "events.jsonl",
-    "nodes",
-    "topics",
-    "traces",
-    "graph_index.json",
-    "timings.jsonl",
-)
 
 
 def sanitize_thread_title(raw: str, *, fallback: str = "Main thread") -> str:
@@ -100,13 +93,6 @@ class ThreadMeta:
         )
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
-
-
 class SuperThreadStore:
     """Manages multiple isolated `PermanentThreadEngine` super-threads under `state_dir/threads/`."""
 
@@ -119,7 +105,7 @@ class SuperThreadStore:
         self._threads: dict[str, ThreadMeta] = {}
         self._engines: dict[str, PermanentThreadEngine] = {}
         self.active_thread_id: str = "main"
-        self._load_or_migrate()
+        self._load_or_init()
 
     def _safe_thread_dir(self, thread_id: str) -> Path:
         if not THREAD_ID_RE.match(thread_id):
@@ -137,34 +123,14 @@ class SuperThreadStore:
             "active_thread_id": self.active_thread_id,
             "threads": [m.to_dict() for m in self._threads.values()],
         }
-        _atomic_write_json(self.index_path, payload)
+        atomic_write_json(self.index_path, payload, mode=0o600)
 
-    def _migrate_legacy_root_into_main(self, main_dir: Path) -> None:
-        main_dir.mkdir(parents=True, exist_ok=True)
-        state_real = Path(os.path.realpath(self.state_dir))
-        for name in _LEGACY_ITEMS:
-            src = self.state_dir / name
-            if not src.exists() and not src.is_symlink():
-                continue
-            if src.is_symlink():
-                logger.warning("Skipping symlink during legacy thread migration: %s", name)
-                continue
-            src_real = Path(os.path.realpath(src))
-            if not _is_within(src_real, state_real):
-                logger.warning("Skipping out-of-state path during legacy thread migration: %s", name)
-                continue
-            dst = main_dir / name
-            if dst.exists():
-                continue
-            shutil.move(str(src), str(dst))
-
-    def _load_or_migrate(self) -> None:
+    def _load_or_init(self) -> None:
         with self._lock:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             self.threads_root.mkdir(parents=True, exist_ok=True)
             if not self.index_path.is_file():
-                main_dir = self._safe_thread_dir("main")
-                self._migrate_legacy_root_into_main(main_dir)
+                self._safe_thread_dir("main").mkdir(parents=True, exist_ok=True)
                 now = now_iso_utc()
                 self._threads["main"] = ThreadMeta(thread_id="main", title="Main thread", created_at=now, updated_at=now)
                 self.active_thread_id = "main"
@@ -349,7 +315,7 @@ class SuperThreadStore:
             for p in (eng.events_path, eng.graph_index_path, eng.timings_path):
                 if p.is_file():
                     p.unlink()
-            for d in (eng.topics_dir, eng.nodes_dir, eng.traces_dir, eng.state_dir / "snapshots"):
+            for d in (eng.nodes_dir, eng.traces_dir, eng.state_dir / "snapshots"):
                 if d.is_dir():
                     shutil.rmtree(d)
             tdir = self._safe_thread_dir(tid)

@@ -320,16 +320,9 @@ def _build_media_note_record(
 
 
 def _write_atomic_0600(target: Path, raw: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, raw)
-    finally:
-        os.close(fd)
-    if os.name == "posix":
-        os.chmod(tmp, 0o600)
-    os.replace(tmp, target)
+    from stratum.fs_atomic import atomic_write_bytes
+
+    atomic_write_bytes(target, raw, mode=0o600)
 
 
 def attach_media_upload(

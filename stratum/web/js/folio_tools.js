@@ -1,8 +1,7 @@
-// Level 2: Tools Folio tab (MCP apps, Permissions/Folders, Skills, Terrain/Code/UI audits).
+// Level 2: Tools Folio tab (MCP apps, Permissions/Folders, Skills, Terrain/Code checks).
 // Second Opinion & Counterweights views live in `opinion.js`.
 
 import {
-  UI_PREVIEW_CSP,
   buildSandboxedSrcdoc,
   escapeHtml,
   formatSafeToken,
@@ -256,23 +255,6 @@ export function renderFolioTools() {
     dom.terrainMarkdownViewer.hidden = false;
     dom.terrainMarkdownViewer.textContent = state.terrainResult.markdown || "";
   }
-  if (s.taste) {
-    const rows = [];
-    ((s.taste.attractors && s.taste.attractors.checks) || []).forEach((c) => {
-      rows.push('<li class="detail-item"><span>Keep: ' + escapeHtml(c.description) + '</span><button type="button" class="action-link" data-remove-attractor="' + escapeHtml(c.token_id) + '">Remove</button></li>');
-    });
-    (s.taste.repellors || []).forEach((r) => {
-      rows.push('<li class="detail-item"><span>Avoid: ' + escapeHtml(r.barrier) + '</span><button type="button" class="action-link" data-remove-repellor="' + escapeHtml(r.rule_id) + '">Remove</button></li>');
-    });
-    dom.tasteRulesList.innerHTML = rows.length ? rows.join("") : '<li class="detail-item">Default style checks active.</li>';
-  }
-  if (state.uiAuditResult) {
-    const r = state.uiAuditResult.report;
-    dom.uiAuditScoreBadge.textContent = (r.passed ? "PASS " : "FAIL ") + r.ui_gate_score + "/100";
-    dom.uiAuditViolations.innerHTML = r.violations.length
-      ? r.violations.map((v) => '<li class="detail-item" data-severity="' + escapeHtml(v.severity) + '"><span>' + escapeHtml(v.message) + "</span></li>").join("")
-      : '<li class="detail-item" data-severity="ok">Style check passed 100/100 with zero issues.</li>';
-  }
   if (hooks.renderEngineInternals) hooks.renderEngineInternals();
 }
 
@@ -295,25 +277,4 @@ export async function runAuditCode(targetPath) {
     hooks.openFolio("tools");
     renderFolioTools();
   } catch (err) { showError("Code check failed: " + err.message); }
-}
-
-export async function runUiAudit() {
-  clearError();
-  const html = dom.uiHtmlEditor.value;
-  if (!html.trim()) { showError("Paste HTML to preview and check first."); return; }
-  dom.uiPreviewFrame.srcdoc = buildSandboxedSrcdoc(html, UI_PREVIEW_CSP);
-  try {
-    state.uiAuditResult = await apiJson("/api/audit-ui", { method: "POST", body: JSON.stringify({ html, use_taste_profile: dom.chkUseTaste.checked }) });
-    renderFolioTools();
-  } catch (err) { showError("Style check failed: " + err.message); }
-}
-
-export async function postTasteAction(payload) {
-  clearError();
-  try {
-    const data = await apiJson("/api/taste", { method: "POST", body: JSON.stringify(payload) });
-    if (state.serverState) { state.serverState.taste = data.taste; state.serverState.taste_zone_a = data.zone_a_block; }
-    renderFolioTools();
-    if (dom.uiHtmlEditor.value.trim()) await runUiAudit();
-  } catch (err) { showError("Style rule error: " + err.message); }
 }

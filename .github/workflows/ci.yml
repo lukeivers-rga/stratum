@@ -41,21 +41,6 @@ jobs:
       - name: Run Python AST architecture gate (100/100)
         run: python -m stratum audit-code stratum
 
-      - name: Run UI HTML/CSS repellor gate (100/100 standalone and combined)
-        run: |
-          python -c '
-          from pathlib import Path
-          from stratum.gates import audit_ui_html
-          web = Path("stratum/web")
-          html = (web / "index.html").read_text(encoding="utf-8")
-          css = (web / "styles.css").read_text(encoding="utf-8")
-          r1 = audit_ui_html(html)
-          r2 = audit_ui_html(f"<style>{css}</style>\n{html}")
-          assert r1.passed and r1.ui_gate_score == 100, r1
-          assert r2.passed and r2.ui_gate_score == 100, r2
-          print(f"UI Audit PASS: standalone={r1.ui_gate_score}/100 combined={r2.ui_gate_score}/100")
-          '
-
       - name: Lint skill packs, check frontend ES modules, and run JS state-machine tests
         run: |
           python -m stratum skills lint

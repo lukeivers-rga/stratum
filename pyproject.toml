@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "stratum-ai"
 version = "1.0.0"
-description = "Stratum: local-first, multi-provider AI workspace and context-stack agent harness with lossless phase folding, mechanical AST/UI gates, OS sandboxing, git-native rollback, and permanent threads."
+description = "Stratum: local-first, multi-provider AI workspace and context-stack agent harness with lossless phase folding, mechanical AST gates, OS sandboxing, git-native rollback, and permanent threads."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -33,9 +33,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Quality Assurance",
 ]
-dependencies = [
-    "google-genai>=3.5.0",
-]
+dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/lukeivers/stratum"
@@ -45,8 +43,12 @@ Issues = "https://github.com/lukeivers/stratum/issues"
 Changelog = "https://github.com/lukeivers/stratum/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+gemini = [
+    "google-genai>=3.5.0",
+]
 dev = [
     "pytest>=8.0.0",
+    "google-genai>=3.5.0",
 ]
 
 [project.scripts]

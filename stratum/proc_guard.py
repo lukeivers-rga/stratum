@@ -130,15 +130,9 @@ class OwnedPgidRegistry:
         return [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
 
     def _write_unlocked(self, records: list[dict[str, Any]]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".owned_pgids.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-        data = (json.dumps(records, indent=2) + "\n").encode("utf-8")
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, data)
-        finally:
-            os.close(fd)
-        os.replace(tmp, self.path)
+        from stratum.fs_atomic import atomic_write_json
+
+        atomic_write_json(self.path, records, mode=0o600)
 
     def register(self, pgid: int, *, pid: int, label: str = "subprocess") -> None:
         if pgid <= 1:

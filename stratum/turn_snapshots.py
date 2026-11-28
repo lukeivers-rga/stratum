@@ -11,16 +11,17 @@ from pathlib import Path
 from typing import Any
 
 from stratum.contracts import now_iso_utc
-from stratum.security import is_within_casefold
+from stratum.fs_atomic import atomic_write_bytes
+from stratum.security import IMMUTABLE_HARNESS_DIRS, is_within_casefold
 from stratum.workspaces import ExtraMount, is_hard_blocked_path
 
 logger = logging.getLogger(__name__)
 _MAX_DIFF_BYTES = 128 * 1024
 _is_within_casefold = is_within_casefold
-_IMMUTABLE_DIRS = frozenset({".git", ".stratum", ".stack-harness", ".thread_state", ".vscode"})
+_IMMUTABLE_DIRS = IMMUTABLE_HARNESS_DIRS | frozenset({".vscode"})
 _IMMUTABLE_FILES = frozenset({
     "sitecustomize.py", "usercustomize.py", "conftest.py", ".mcp.json",
-    "mcp_config.json", "scars.jsonl", "user_profile.json", "taste_profile.json",
+    "mcp_config.json", "scars.jsonl", "user_profile.json",
     "mcp_manifest_lock.json", "secrets.json", "secrets.dpapi.json", "onboarding.json",
     "permissions.json",
 })
@@ -49,27 +50,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    try:
-        if mode is not None:
-            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-            try:
-                os.write(fd, data)
-            finally:
-                os.close(fd)
-            if os.name == "posix":
-                os.chmod(tmp, mode)
-        else:
-            tmp.write_bytes(data)
-        os.replace(tmp, path)
-    except BaseException:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError as exc:
-                logger.debug("Failed removing temp file %s: %s", tmp.name, exc)
-        raise
+    atomic_write_bytes(path, data, mode=0o600 if mode is None else mode)
 
 
 def summarize_turn_manifest(manifest: dict[str, Any]) -> dict[str, Any]:

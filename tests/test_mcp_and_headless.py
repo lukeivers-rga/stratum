@@ -19,7 +19,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from google.genai._gaos.types.interactions import CreateModelInteraction
+try:
+    from google.genai._gaos.types.interactions import CreateModelInteraction
+except ImportError:
+    CreateModelInteraction = None  # type: ignore[assignment,misc]
 
 from stratum import cli
 from stratum.approvals import ApprovalGate, classify_mcp_tool
@@ -590,11 +593,11 @@ def test_dual_sided_mcp_server_eval_sandbox_and_ctl_cli(tmp_path: Path, capsys: 
             "harness_inspect_node",
             "harness_rehome_turn",
             "harness_audit_code",
-            "harness_audit_ui",
             "harness_terrain",
             "harness_budget",
             "harness_approve",
         } <= tool_names
+        assert "harness_audit_ui" not in tool_names
 
         r_turn = conn.call_tool("harness_send_turn", {"message": "[topic:alpha] Hello via MCP"})
         assert not r_turn.is_error and "Offline headless response ready." in r_turn.text
@@ -602,8 +605,6 @@ def test_dual_sided_mcp_server_eval_sandbox_and_ctl_cli(tmp_path: Path, capsys: 
         assert not r_node.is_error and '"node_id": "alpha"' in r_node.text
         r_code = conn.call_tool("harness_audit_code", {"path": "."})
         assert not r_code.is_error and '"arch_score": 100' in r_code.text
-        r_ui = conn.call_tool("harness_audit_ui", {"html": "<html><body style='font-family:Georgia,serif;background:#f7f5f0;'><h1>Hi</h1></body></html>", "use_taste_profile": False})
-        assert not r_ui.is_error and '"ui_gate_score": 100' in r_ui.text
         r_ter = conn.call_tool("harness_terrain", {"path": "."})
         assert not r_ter.is_error and "sample.py" in r_ter.text
         r_bud = conn.call_tool("harness_budget", {})
@@ -659,10 +660,6 @@ def test_dual_sided_mcp_server_eval_sandbox_and_ctl_cli(tmp_path: Path, capsys: 
         assert cli.main(["ctl", "--url", base_url, "audit-code", ".", "--json"]) == 0
         ac_out = json.loads(capsys.readouterr().out)
         assert ac_out["report"]["arch_score"] == 100
-
-        assert cli.main(["ctl", "--url", base_url, "audit-ui", "<html><body><h1>Clean</h1></body></html>", "--no-taste", "--json"]) == 0
-        au_out = json.loads(capsys.readouterr().out)
-        assert au_out["report"]["passed"] is True
 
         # 5. Test `ctl approve --allow` unblocking an in-flight gated turn!
         chat_done: dict[str, Any] = {}

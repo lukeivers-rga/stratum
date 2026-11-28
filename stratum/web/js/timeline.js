@@ -358,9 +358,9 @@ export function renderTimeline() {
       : '<section class="empty-thread"><h1 class="empty-title">One calm thread for your workspace</h1>' +
         '<p class="empty-copy">Ask anything below. Topics organize themselves automatically, long work summarizes cleanly in the background, and every rule or memory stays inspectable.</p>' +
         '<div class="starter-grid">' +
-        '<button type="button" class="starter-card" data-starter-action="audit-code"><span class="starter-title">Check Python code structure</span><span class="starter-desc">Scan for circular imports, long functions, and silent errors offline.</span></button>' +
+        '<button type="button" class="starter-card" data-starter-action="audit-code"><span class="starter-title">Check Python code structure</span><span class="starter-desc">Scan for circular imports, silent errors, and cross-module boundary leaks offline.</span></button>' +
         '<button type="button" class="starter-card" data-starter-action="terrain"><span class="starter-title">Scan project map</span><span class="starter-desc">Map workspace folders, manifests, and stale files instantly.</span></button>' +
-        '<button type="button" class="starter-card" data-starter-action="taste"><span class="starter-title">Preview UI &amp; style rules</span><span class="starter-desc">Inspect HTML in a sandboxed frame and tune style rules.</span></button>' +
+        '<button type="button" class="starter-card" data-starter-action="tools"><span class="starter-title">Inspect workspace &amp; git changes</span><span class="starter-desc">Review diffs, branch status, permissions, and connected tools.</span></button>' +
         '<button type="button" class="starter-card" data-starter-prompt="Rule: keep responses concise, lead with the verdict first, and always list modified files."><span class="starter-title">Set a working rule</span><span class="starter-desc">Save a shared rule and watch it appear under Inspect -> Memory.</span></button>' +
         "</div></section>";
     return;
@@ -442,13 +442,19 @@ export function renderTimeline() {
         (ev.execution_tier !== "fast" && evTopicId !== "general" && Boolean(evNode && (evNode.modified_files || []).length > 0));
       const collapsed = state.collapsedTurns.has(ev.turn_id);
       const turnStateKey = curTid + ":turn-" + ev.turn_id;
-      const savedSteps = state.lastWorkstreams.get(turnStateKey) || (Array.isArray(ev.workstream_steps) ? ev.workstream_steps : []);
-      const wsTrailHtml = renderWorkstreamHtml(savedSteps, { live: false });
+      const rawSteps = state.lastWorkstreams.get(turnStateKey) || (Array.isArray(ev.workstream_steps) ? ev.workstream_steps : []);
       const savedThought = state.lastThoughts.get(turnStateKey) || String(ev.thought_text || "");
-      const hasReasonStep = savedSteps.some((s) => s && (s.kind === "reasoning" || s.kind === "thought") && String(s.text || "").trim());
-      const thoughtHtml = savedThought && !hasReasonStep ? '<details class="thought-disclosure"><summary>Reasoning summary</summary><div class="thought-body md-body">' + renderMarkdown(savedThought) + "</div></details>" : "";
+      const hasToolStep = rawSteps.some((s) => s && s.kind === "tool");
+      const hasReasonStep = rawSteps.some((s) => s && (s.kind === "reasoning" || s.kind === "thought") && String(s.text || "").trim());
+      const mergedSteps = hasToolStep && savedThought && !hasReasonStep
+        ? rawSteps.concat([{ kind: "reasoning", text: savedThought }])
+        : rawSteps;
+      const wsTrailHtml = renderWorkstreamHtml(mergedSteps, { live: false });
+      const thoughtHtml = savedThought && !hasReasonStep && !hasToolStep ? '<details class="thought-disclosure"><summary>Reasoning summary</summary><div class="thought-body md-body">' + renderMarkdown(savedThought) + "</div></details>" : "";
       const copyAsstBtn = '<button type="button" class="action-link" data-copy-turn-msg="' + ev.turn_id + ':assistant">Copy</button>';
-      const continueHtml = (ev.truncated === true || ev.halt_reason === "max_tokens")
+      const continueHtml = ev.halt_reason === "budget_exceeded"
+        ? '<div class="continue-bar"><span>Stopped at spending cap (partial reply saved).</span></div>'
+        : (ev.truncated === true || ev.halt_reason === "max_tokens")
         ? '<div class="continue-bar"><span>Output reached model limit.</span><button type="button" class="chip-btn" data-continue-turn="' + ev.turn_id + '">Continue</button></div>'
         : "";
       const bodyParts = railHtml + wsTrailHtml + thoughtHtml + reviewHtml + '<div class="msg-body md-body">' + renderMarkdown(ev.text) + "</div>" + continueHtml + renderArtifactPreviewStrip(collectPreviewableFilesForEvent(ev)) + renderTurnChangesFooter(ev);

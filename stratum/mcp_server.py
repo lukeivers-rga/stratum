@@ -5,7 +5,7 @@ Exposes Stratum itself as a stateless MCP 2026-07-28 server supporting:
   - `tools/list`, `tools/call`
   - `skills/list`, `skills/read` (exposes local SkillRegistry via progressive disclosure)
   - Tools: `harness_state`, `harness_send_turn`, `harness_inspect_node`, `harness_rehome_turn`,
-    `harness_audit_code`, `harness_audit_ui`, `harness_terrain`, `harness_budget`.
+    `harness_audit_code`, `harness_terrain`, `harness_budget`.
   - Safety wall: `harness_approve` is strictly disabled unless started with `--eval-sandbox`
     on a temp or eval workspace.
 """
@@ -26,7 +26,7 @@ from stratum.contracts import (
     SteerQueue,
 )
 from stratum.engine import DEFAULT_DISTILLER_MODEL
-from stratum.gates import audit_python_tree, audit_ui_html
+from stratum.gates import audit_python_tree
 from stratum.mcp_client import MCP_PROTOCOL_VERSION
 from stratum.terrain import compile_terrain_map
 
@@ -97,19 +97,6 @@ _BASE_HARNESS_TOOLS: tuple[dict[str, Any], ...] = (
                 "max_function_lines": {"type": "integer", "description": "Max allowed lines per function (default 90)."},
                 "max_nesting_depth": {"type": "integer", "description": "Max allowed control-flow nesting depth (default 5)."},
             },
-        },
-        "annotations": {"readOnlyHint": True, "destructiveHint": False},
-    },
-    {
-        "name": "harness_audit_ui",
-        "description": "Run the deterministic HTML/CSS UI repellor gate against raw HTML.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "html": {"type": "string", "description": "HTML/CSS document text to audit."},
-                "use_taste_profile": {"type": "boolean", "description": "Apply saved TasteProfile rules (default true)."},
-            },
-            "required": ["html"],
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False},
     },
@@ -279,7 +266,6 @@ def _tool_send_turn(runtime: Any, args: dict[str, Any]) -> dict[str, Any]:
             cancel_token=cancel_token,
             skill_registry=runtime.skill_registry,
             terrain=runtime.prefix_cache.terrain,
-            taste_profile=runtime.taste_profile,
             profile_stack=runtime.profile_stack,
             review_backend=review_backend,
             router_backend=router_backend,
@@ -353,13 +339,6 @@ def _dispatch_harness_tool(runtime: Any, name: str, args: dict[str, Any]) -> dic
             max_nesting_depth=int(args.get("max_nesting_depth") or 5),
         )
         return _tool_result_payload({"target": target.name, "report": rep.to_dict()})
-    if name == "harness_audit_ui":
-        html = str(args.get("html") or "")
-        use_taste = bool(args.get("use_taste_profile", True))
-        with runtime.state_lock:
-            profile = runtime.taste_profile if use_taste else None
-        rep = audit_ui_html(html, taste_profile=profile)
-        return _tool_result_payload({"report": rep.to_dict()})
     if name == "harness_terrain":
         target = runtime.resolve_safe_path(str(args.get("path") or "."))
         rep = compile_terrain_map(target)

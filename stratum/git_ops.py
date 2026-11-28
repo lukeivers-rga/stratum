@@ -34,30 +34,19 @@ _BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$")
 _MAX_DIFF_BYTES = 64 * 1024
 _MAX_UNTRACKED_COUNT_BYTES = 512 * 1024
 _MAX_COMMIT_MSG_CHARS = 2000
-_SCRUB_ENV_EXACT = frozenset({
-    "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-    "GITHUB_TOKEN", "GH_TOKEN", "STRATUM_CONFIG_DIR", "STRATUM_STATE_DIR",
-    "STACK_HARNESS_CONFIG_DIR", "STACK_HARNESS_STATE_DIR",
-})
+
 
 class GitConflictError(RuntimeError):
     """Raised when a git branch switch or commit cannot proceed cleanly without clobbering changes."""
 
 
 def _git_env(*, readonly: bool) -> dict[str, str]:
-    env: dict[str, str] = {}
-    for k, v in os.environ.items():
-        ku = k.upper()
-        if ku in _SCRUB_ENV_EXACT or ku.startswith(("AWS_", "GOOGLE_", "AZURE_", "GCP_", "STRATUM_", "STACK_HARNESS_")):
-            continue
-        if ku.endswith(("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIAL")):
-            continue
-        env[k] = v
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["LC_ALL"] = "C"
+    from stratum.security import scrubbed_subprocess_env
+
+    extra = {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
     if readonly:
-        env["GIT_OPTIONAL_LOCKS"] = "0"
-    return env
+        extra["GIT_OPTIONAL_LOCKS"] = "0"
+    return scrubbed_subprocess_env(extra=extra)
 
 
 _READONLY_GIT_FLAGS = (

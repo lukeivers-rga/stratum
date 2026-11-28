@@ -16,7 +16,6 @@ from stratum.profile_stack import (
     lint_profile_trait,
     run_recipient_experience_review,
 )
-from stratum.taste import TasteProfile, compile_editorial_feedback
 
 
 def test_profile_trait_linter_blocks_psych_sycophancy_pii_and_em_dash() -> None:
@@ -84,11 +83,6 @@ def test_profile_30_day_decay_scope_isolation_and_zero_llm_observer(tmp_path: Pa
     assert "scan_verdict_first" in learned_ids
     assert "verify_show_receipts" in learned_ids
     assert any(tid.startswith("autonomy_") for tid in learned_ids)
-
-    tp = TasteProfile(name="test-style")
-    compile_editorial_feedback(tp, "Ban drop shadows and rounded cards.")
-    synced = obs.sync_taste_profile(prof, tp, turn_id=8)
-    assert any(t.scope == "ui" and t.status == "confirmed" for t in synced)
 
     # Pausing auto-learning blocks new observations completely.
     prof.auto_learning_paused = True

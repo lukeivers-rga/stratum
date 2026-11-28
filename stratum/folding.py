@@ -10,6 +10,7 @@ from stratum.contracts import CancellationToken, HopTiming, SteerQueue, ToolTimi
 from stratum.engine import (
     DEFAULT_MODEL,
     DEFAULT_THINKING_LEVEL,
+    BudgetExceededError,
     EventCallback,
     InteractionsBackend,
     TokenUsage,
@@ -24,11 +25,9 @@ from stratum.phase_folding import (
     DistillerFn,
     DistillResult,
     PhaseFoldingController,
-    SpinCycleBreaker,
     make_flash_lite_distiller,
 )
 from stratum.skills import SkillGateResult, SkillPack, execute_skill_gate
-from stratum.taste import TasteProfile
 from stratum.tools import WorkspaceTools, schemas_for_mode
 from stratum.transcript_repair import is_safety_rejection
 
@@ -61,7 +60,7 @@ class AgentRunResult:
 
 
 class AgentLoopRunner:
-    """Unified tool-calling loop with SteerQueue, SpinCycleBreaker, Folding, and Skill Gate repair."""
+    """Unified tool-calling loop with SteerQueue, ProgressCircuitBreaker, Folding, and Skill Gate repair."""
 
     def __init__(
         self,
@@ -78,7 +77,6 @@ class AgentLoopRunner:
         steer_queue: SteerQueue | None = None,
         cancel_token: CancellationToken | None = None,
         active_skills: list[SkillPack] | None = None,
-        taste_profile: TasteProfile | None = None,
         on_event: EventCallback | None = None,
         emit_done: bool = True,
         disable_web_search: bool = False,
@@ -107,7 +105,6 @@ class AgentLoopRunner:
         self.steer_queue = steer_queue or SteerQueue(cancel_token=cancel_token)
         self.cancel_token = self.steer_queue.cancel_token
         self.active_skills = list(active_skills or [])
-        self.taste_profile = taste_profile
         self.on_event = on_event
         self.emit_done = emit_done
         self.disable_web_search = bool(
@@ -147,7 +144,7 @@ class AgentLoopRunner:
     def _execute_tool_calls(
         self,
         fn_calls: list[dict[str, Any]],
-        breaker: SpinCycleBreaker,
+        breaker: ProgressCircuitBreaker,
         cb: EventCallback | None,
         tool_timings: list[ToolTiming],
     ) -> tuple[int, str | None]:
@@ -215,7 +212,6 @@ class AgentLoopRunner:
                     workspace_root=ws_root,
                     draft_text=draft_text,
                     modified_files=modified,
-                    taste_profile=self.taste_profile,
                     command_runner=cmd_runner,
                 )
             )
@@ -325,6 +321,34 @@ class AgentLoopRunner:
                 wall_ms=hop_llm_ms, ttft_ms=resp.ttft_ms,
             )
 
+    def _maybe_nudge_budget_wrapup(self, already_nudged: bool, cb: EventCallback | None) -> bool:
+        if already_nudged:
+            return True
+        util_fn = getattr(self.backend, "budget_utilization", None)
+        if not callable(util_fn):
+            return False
+        ratio, spent_usd, cap_usd = util_fn()
+        if ratio < 0.85 or cap_usd <= 0.0:
+            return False
+        pct = min(100, int(round(ratio * 100)))
+        rem = max(0.0, cap_usd - spent_usd)
+        msg = (
+            f"[Budget notice: {pct}% of the USD cap has been used (${spent_usd:.2f} / ${cap_usd:.2f}, "
+            f"${rem:.2f} remaining). Wrap up now, avoid starting new exploratory branches, and write your "
+            "complete final deliverable on your next response.]"
+        )
+        self.controller.append_user_step(msg)
+        emit_event(
+            cb,
+            "budget_warning",
+            spent_usd=round(spent_usd, 6),
+            cap_usd=round(cap_usd, 6),
+            remaining_usd=round(rem, 6),
+            pct=pct,
+            message=msg,
+        )
+        return True
+
     def _run_core(self, *, cb: EventCallback | None) -> AgentRunResult:
         t0 = time.monotonic()
         tool_schemas = schemas_for_mode(self.tools_mode, disable_web_search=self.disable_web_search)
@@ -334,13 +358,11 @@ class AgentLoopRunner:
         totals: dict[str, Any] = {"in": 0, "peak": 0, "cached": 0, "out": 0, "thought": 0, "cost": 0.0, "last_usage": TokenUsage(), "last_ttft": None, "last_steps": []}
         hop_timings: list[HopTiming] = []
         tool_timings: list[ToolTiming] = []
-        tool_calls = step_num = 0
-        final_text = ""
+        tool_calls = step_num = max_tokens_recoveries = 0
+        final_text = last_partial_text = ""
         halt_reason = "max_steps"
-        truncated = False
-        max_tokens_recoveries = 0
+        truncated = had_gate_repair = budget_wrapup_nudged = False
         gate_results: list[SkillGateResult] = []
-        had_gate_repair = False
 
         for step_num in range(1, self.max_steps + 1):
             if not self._drain_steering_at_seam(cb):
@@ -355,11 +377,20 @@ class AgentLoopRunner:
                     halt_reason = "circuit_breaker"
                     break
             t_hop0 = time.monotonic()
-            resp = call_backend_interaction(
-                self.backend, model=self.model, system_instruction=self.system_instruction,
-                tools=tool_schemas, input_steps=req_steps, thinking_level=self.thinking_level,
-                stream=self.stream, on_event=cb,
-            )
+            try:
+                resp = call_backend_interaction(
+                    self.backend, model=self.model, system_instruction=self.system_instruction,
+                    tools=tool_schemas, input_steps=req_steps, thinking_level=self.thinking_level,
+                    stream=self.stream, on_event=cb,
+                )
+            except BudgetExceededError:
+                if step_num == 1 and totals["cost"] <= 0.0:
+                    raise
+                self.controller.repair_orphaned_calls(reason="budget_exceeded")
+                if not final_text and last_partial_text:
+                    final_text = f"{last_partial_text}\n\n[Budget cap reached before final summary; partial work and spend metrics preserved.]"
+                truncated, halt_reason = True, "budget_exceeded"
+                break
             self._record_hop_metrics(step_num=step_num, resp=resp, t_hop0=t_hop0, totals=totals, hop_timings=hop_timings, cb=cb)
             if is_safety_rejection(resp.status):
                 halt_reason = "safety_rejected"
@@ -367,10 +398,12 @@ class AgentLoopRunner:
                 break
 
             self.controller.record_model_response(resp.steps)
+            hop_text = "\n".join(t for t in (extract_text_from_content(st.get("content")) for st in resp.steps if st.get("type") == "model_output") if t).strip()
+            if hop_text:
+                last_partial_text = hop_text
             fn_calls = [st for st in resp.steps if st.get("type") == "function_call"]
             if not fn_calls:
-                texts = [extract_text_from_content(st.get("content")) for st in resp.steps if st.get("type") == "model_output"]
-                final_text = "\n".join(t for t in texts if t).strip()
+                final_text = hop_text
                 if str(resp.status or "").strip().lower() == "max_tokens":
                     if not final_text and max_tokens_recoveries < 2 and step_num < self.max_steps:
                         max_tokens_recoveries += 1
@@ -378,6 +411,7 @@ class AgentLoopRunner:
                             "[Continuation]: Your previous thinking step reached the decode token limit before emitting a tool call or visible answer. "
                             "Continue from your thought state and emit your next tool call or concise answer now."
                         )
+                        budget_wrapup_nudged = self._maybe_nudge_budget_wrapup(budget_wrapup_nudged, cb)
                         continue
                     truncated, halt_reason = True, "max_tokens"
                     break
@@ -397,6 +431,7 @@ class AgentLoopRunner:
                 if early_halt == "cancelled_by_user":
                     self.controller.repair_orphaned_calls(reason="cancelled_by_user")
                 break
+            budget_wrapup_nudged = self._maybe_nudge_budget_wrapup(budget_wrapup_nudged, cb)
 
         return self._finalize_run_result(
             t0=t0, final_text=final_text, step_num=step_num, tool_calls=tool_calls,
@@ -407,8 +442,8 @@ class AgentLoopRunner:
 
     def run(self, task_prompt: str, *, on_event: EventCallback | None = None) -> AgentRunResult:
         cb = on_event or self.on_event
-        if cb is not None and self.controller._on_event is None:
-            self.controller._on_event = cb
+        if cb is not None and self.controller.on_event is None:
+            self.controller.on_event = cb
         self.controller.start(task_prompt)
         return self._run_core(cb=cb)
 
@@ -422,8 +457,8 @@ class AgentLoopRunner:
         on_event: EventCallback | None = None,
     ) -> AgentRunResult:
         cb = on_event or self.on_event
-        if cb is not None and self.controller._on_event is None:
-            self.controller._on_event = cb
+        if cb is not None and self.controller.on_event is None:
+            self.controller.on_event = cb
         self.controller.start_turn(
             base_prefix_steps,
             turn_entry_step,

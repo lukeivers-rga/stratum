@@ -24,7 +24,8 @@ def test_builtin_skills_pass_lint_and_zero_token_when_inactive(tmp_path: Path) -
     reg = SkillRegistry()
     skills = reg.list_skills()
     slugs = {s.slug for s in skills}
-    assert {"python-safe-refactor", "ui-editorial-craft", "diff-review-discipline", "recipient-experience-review"} <= slugs
+    assert {"python-safe-refactor", "diff-review-discipline", "recipient-experience-review"} <= slugs
+    assert "ui-editorial-craft" not in slugs
 
     lint_rep = lint_skills(skills)
     assert lint_rep["passed"] is True

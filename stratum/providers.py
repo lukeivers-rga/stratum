@@ -341,6 +341,7 @@ class OpenAICompatBackend:
         thinking_level: str = DEFAULT_THINKING_LEVEL,
         stream: bool = False,
         on_event: EventCallback | None = None,
+        max_output_tokens: int | None = None,
     ) -> LLMCallResponse:
         del thinking_level
         t0 = time.perf_counter()
@@ -356,6 +357,8 @@ class OpenAICompatBackend:
             "messages": _steps_to_openai_messages(system_instruction, clean_steps, text_only=text_only),
             "stream": bool(stream),
         }
+        if max_output_tokens is not None and int(max_output_tokens) > 0:
+            payload["max_tokens"] = int(max_output_tokens)
         if stream:
             payload["stream_options"] = {"include_usage": True}
         oai_tools = _convert_tools_for_openai(tools)

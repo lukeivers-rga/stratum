@@ -20,8 +20,8 @@ from stratum.engine import (
     calculate_cost_usd,
     estimate_tokens,
     inject_run_isolation_nonce,
-    load_api_key,
 )
+from stratum.secrets import load_api_key
 from stratum.terrain import TerrainReport, compile_terrain_map
 
 __all__ = [

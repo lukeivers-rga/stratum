@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
-import uuid
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Literal
 
-from stratum.security import is_within as _is_within
+from stratum.fs_atomic import atomic_write_text as _atomic_write_text
+from stratum.security import (
+    SECRET_SCRUB_RE,
+    has_bidi_or_invisible as _has_bidi_or_invisible,
+    is_within as _is_within,
+)
 
 DEFAULT_PERSONA_SLUG = "chief_of_staff"
 MAX_PROMPT_BYTES = 128 * 1024
@@ -19,13 +21,8 @@ _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
 _FAST_KERNEL_HEADING_RE = re.compile(r"(?m)^##\s+Fast\s+Kernel\s*$")
 _H2_HEADING_RE = re.compile(r"(?m)^##\s+")
 
-_BIDI_AND_INVISIBLE_CHARS = frozenset({
-    "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
-    "\u2066", "\u2067", "\u2068", "\u2069", "\u200b",
-})
-
 _PROMPT_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("api_key_or_token", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._-]{16,})")),
+    ("api_key_or_token", SECRET_SCRUB_RE),
     ("local_home_path", re.compile(r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)")),
     ("email_address", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("ssn_or_card", re.compile(r"\b(?:\d{3}-\d{2}-\d{4}|(?:\d{4}[-\s]?){3}\d{4})\b")),
@@ -64,15 +61,6 @@ def estimate_real_tokens(text: str) -> int:
 
 def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
 
 
 @dataclass(frozen=True)
@@ -211,7 +199,7 @@ def _check_hard_prompt_rules(
     for idx, line in enumerate(content.splitlines(), start=1):
         if "\u2014" in line:
             errors.append(LintDiagnostic(idx, "em_dash", "Unicode em dash (U+2014) is forbidden; use ASCII hyphens or colons."))
-        if any(ch in _BIDI_AND_INVISIBLE_CHARS for ch in line) or (idx > 1 and "\ufeff" in line):
+        if _has_bidi_or_invisible(line.lstrip("\ufeff") if idx == 1 else line):
             errors.append(LintDiagnostic(idx, "bidi_or_invisible", "BiDi override or invisible control character is forbidden."))
 
     for label, rx in _PROMPT_PII_PATTERNS:

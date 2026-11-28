@@ -7,7 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from google.genai._gaos.types.interactions import CreateModelInteraction
+try:
+    from google.genai._gaos.types.interactions import CreateModelInteraction
+except ImportError:
+    CreateModelInteraction = None  # type: ignore[assignment,misc]
 
 from stratum.approvals import (
     ApprovalGate,

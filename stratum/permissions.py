@@ -171,24 +171,9 @@ def _safe_file_within(parent: Path, filename: str, *, create_dir: bool = False) 
 
 
 def _atomic_write_json_0600(target: Path, payload: dict[str, Any]) -> None:
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    try:
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, raw)
-        finally:
-            os.close(fd)
-        if os.name == "posix":
-            os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
-    except BaseException:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError as exc:
-                logger.debug("Failed removing temp permissions file: %s", exc)
-        raise
+    from stratum.fs_atomic import atomic_write_json
+
+    atomic_write_json(target, payload, mode=0o600, sort_keys=True)
 
 
 def _read_json_dict(path: Path | None) -> dict[str, Any]:

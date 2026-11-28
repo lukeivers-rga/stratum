@@ -118,29 +118,17 @@ def _read_cached_latest(config_dir: Path | str | None, *, now: float | None = No
 
 
 def _write_cached_latest(config_dir: Path | str | None, latest_version: str, *, now: float | None = None) -> None:
+    from stratum.fs_atomic import atomic_write_json
+
     target = _safe_cache_path(config_dir, create_dir=True)
     if target is None:
         return
     cur_ts = time.time() if now is None else float(now)
     payload = {"checked_at": round(cur_ts, 3), "latest_version": (latest_version or "").strip()}
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     try:
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, raw)
-        finally:
-            os.close(fd)
-        if os.name == "posix":
-            os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
+        atomic_write_json(target, payload, mode=0o600, sort_keys=True)
     except OSError as exc:
         logger.debug("Ignoring update cache write error: %s", exc)
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError as unlink_exc:
-                logger.debug("Ignoring temp update cache cleanup error: %s", unlink_exc)
 
 
 def _fetch_latest_pypi_version(current_version: str) -> str | None:

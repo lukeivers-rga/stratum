@@ -3,7 +3,6 @@
 Subcommands:
   - terrain <dir>          : Run 0-LLM <100ms Zone B terrain map compiler
   - audit-code <dir>       : Run deterministic Python AST architecture gate
-  - audit-ui <file>        : Run deterministic HTML/CSS UI repellor gate
   - budget                 : Inspect persistent global USD spend ledger
   - run                    : Preview compiled 3-Zone stack (dry-run by default; --live requires --confirm-live)
   - chat                   : Run permanent-thread session (supports --scripted offline dry-run or live)
@@ -22,7 +21,6 @@ from stratum.approvals import ApprovalGate
 from stratum.contracts import ApprovalDecision, ApprovalRequest
 from stratum.ctl_client import (
     ControlClientError,
-    load_html_input,
     request_json,
     resolve_approval_by_id,
     stream_chat_turn,
@@ -36,18 +34,17 @@ from stratum.engine import (
     BudgetedBackend,
     GeminiInteractionsClient,
     inject_run_isolation_nonce,
-    load_api_key,
 )
 from stratum.folding import AgentLoopRunner, PhaseFoldingController, make_flash_lite_distiller
-from stratum.gates import audit_python_architecture, audit_ui_html
+from stratum.gates import audit_python_architecture
 from stratum.mcp_server import run_mcp_stdio_server
 from stratum.permanent_thread import PermanentThreadEngine
 from stratum.profile_stack import UserProfileStack
 from stratum.prompts import PromptStackLoader
+from stratum.secrets import load_api_key
 from stratum.server import HarnessServerState, run_server
 from stratum.skills import SkillRegistry, lint_skills
 from stratum.stacks import PackRegistry, ScarStore, StackPrefixCache, compile_stack
-from stratum.taste import TasteProfile
 from stratum.terrain import compile_terrain_map
 from stratum.tools import WorkspaceTools
 
@@ -75,27 +72,6 @@ def _cmd_audit_code(args: argparse.Namespace) -> int:
             f"Code Architecture Audit: {status} | score={report.arch_score}/100 | "
             f"files={report.files_scanned} | violations={len(report.violations)} | "
             f"cycles={len(report.import_cycles)}"
-        )
-        for v in report.violations:
-            print(f"  - [{v.severity.upper()}] {v.location} ({v.rule}): {v.message}")
-    return 0 if (report.passed or args.soft) else 1
-
-
-def _cmd_audit_ui(args: argparse.Namespace) -> int:
-    html_path = Path(args.file)
-    if not html_path.is_file():
-        print(f"ERROR: HTML file not found: {args.file}", file=sys.stderr)
-        return 2
-    profile = TasteProfile.load(args.taste) if args.taste else None
-    report = audit_ui_html(html_path.read_text(encoding="utf-8"), taste_profile=profile)
-    if args.json:
-        print(json.dumps(report.to_dict(), indent=2))
-    else:
-        status = "PASS" if report.passed else "FAIL"
-        print(
-            f"UI Repellor Audit: {status} | score={report.ui_gate_score}/100 | "
-            f"violations={len(report.violations)} | "
-            f"attractors={len(report.attractors_matched)} matched, {len(report.attractors_missing)} missing"
         )
         for v in report.violations:
             print(f"  - [{v.severity.upper()}] {v.location} ({v.rule}): {v.message}")
@@ -411,12 +387,6 @@ def _cmd_ctl(args: argparse.Namespace) -> int:
             rep = res.get("report") or {}
             _ctl_print_output(res, as_json=as_json, plain_text=f"Code Audit: {'PASS' if rep.get('passed') else 'FAIL'} | score={rep.get('arch_score')}/100 | violations={len(rep.get('violations') or [])}")
             return 0 if rep.get("passed") else 1
-        if action == "audit-ui":
-            html = load_html_input(args.target)
-            res = request_json(url, "/api/audit-ui", method="POST", payload={"html": html, "use_taste_profile": not args.no_taste})
-            rep = res.get("report") or {}
-            _ctl_print_output(res, as_json=as_json, plain_text=f"UI Audit: {'PASS' if rep.get('passed') else 'FAIL'} | score={rep.get('ui_gate_score')}/100 | violations={len(rep.get('violations') or [])}")
-            return 0 if rep.get("passed") else 1
     except ControlClientError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -462,10 +432,6 @@ def _add_ctl_parsers(sub: Any) -> None:
 
     p_cac = _with_common(ctl_sub.add_parser("audit-code", help="Run Python AST code audit via daemon."))
     p_cac.add_argument("path", nargs="?", default="stratum")
-
-    p_cau = _with_common(ctl_sub.add_parser("audit-ui", help="Run HTML/CSS UI audit via daemon."))
-    p_cau.add_argument("target", help="HTML file path or raw HTML snippet.")
-    p_cau.add_argument("--no-taste", action="store_true")
 
 
 def _add_run_and_chat_parsers(sub: Any) -> None:
@@ -526,13 +492,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_code.add_argument("--soft", action="store_true", help="Return exit code 0 even when violations exist.")
     p_code.set_defaults(func=_cmd_audit_code)
 
-    p_ui = sub.add_parser("audit-ui", help="Run deterministic HTML/CSS UI repellor gate.")
-    p_ui.add_argument("file", help="HTML file to audit.")
-    p_ui.add_argument("--taste", default="", help="Optional path to compiled TasteProfile JSON.")
-    p_ui.add_argument("--json", action="store_true")
-    p_ui.add_argument("--soft", action="store_true")
-    p_ui.set_defaults(func=_cmd_audit_ui)
-
     p_bud = sub.add_parser("budget", help="Show persistent global USD spend ledger status.")
     p_bud.add_argument("--ledger", default="budget_ledger.json")
     p_bud.add_argument("--global-cap-usd", type=float, default=DEFAULT_GLOBAL_CAP_USD)
@@ -569,7 +528,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--eval-sandbox", action="store_true", help="Enable programmatic harness_approve ONLY on temp/eval workspaces.")
     p_srv.add_argument("--allow-harness-self-edit", action="store_true", help="Permit Tier-2 gated edits to repo-tracked prompts/ and skills/ during harness development.")
     p_srv.add_argument("--offline", action="store_true", help="Disable web_search and outbound network access (strict offline research mode).")
-    p_srv.add_argument("--max-steps", type=int, default=20, help="Maximum tool steps per turn (default 20, max 60).")
+    p_srv.add_argument("--max-steps", type=int, default=20, help="Maximum tool steps per turn (default 20).")
     p_srv.set_defaults(func=_cmd_serve)
 
     p_mcp = sub.add_parser("mcp-server", help="Run stateless MCP 2026-07-28 server over stdio.")

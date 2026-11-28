@@ -96,9 +96,9 @@ def test_packaged_assets_single_source_and_cwd_independence(tmp_path: Path, monk
 
     monkeypatch.chdir(tmp_path)
     packs = PackRegistry().list_packs()
-    assert len(packs) >= 4
+    assert len(packs) >= 3
     skills = SkillRegistry().list_skills()
-    assert len(skills) >= 4
+    assert len(skills) >= 3
     assert lint_skills(skills)["passed"] is True
 
     loader = PromptStackLoader(config_dir=tmp_path / "cfg", workspace_root=tmp_path)

@@ -101,26 +101,12 @@ def _supersede_retired_mentions(
     ntok = normalize_key(retired_token)
     if len(ntok) < 3:
         return
-    with store._write_lock:
-        conn = store._open_rw()
-        try:
-            rows = conn.execute(
-                "SELECT memory_id FROM memory_items "
-                "WHERE status = 'active' AND valid_to IS NULL AND memory_id != ? AND provenance <= ? "
-                "AND lower(text) LIKE ?",
-                (new_memory_id, int(TrustTier.T1_HUMAN_DIRECT), f"%{ntok}%"),
-            ).fetchall()
-            for r in rows:
-                mid = str(r["memory_id"])
-                conn.execute(
-                    "UPDATE memory_items SET status = 'superseded', valid_to = ?, retired_at = ?, superseded_by = ? "
-                    "WHERE memory_id = ?",
-                    (now_ts, now_ts, new_memory_id, mid),
-                )
-                store._delete_fts(conn, mid, "memory_items")
-            conn.commit()
-        finally:
-            conn.close()
+    store.supersede_matching_active_items(
+        token=ntok,
+        new_memory_id=new_memory_id,
+        max_provenance=int(TrustTier.T1_HUMAN_DIRECT),
+        now_ts=now_ts,
+    )
 
 
 def _reconcile_commitments_for_sentence(

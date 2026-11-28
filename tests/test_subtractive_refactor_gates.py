@@ -19,14 +19,10 @@ from stratum.contracts import StackNode
 from stratum.engine import LLMCallResponse, TokenUsage, make_model_output_step
 from stratum.folding import DistillResult, PhaseFoldingController
 from stratum.gates import audit_python_tree
-from stratum.permanent_thread import TimelineEvent
-from stratum.security import classify_sandbox_denial, resolve_jailed_path, scrub_secrets
+from stratum.permanent_thread import TimelineEvent, project_node_turn_counts, sync_node_projections
+from stratum.security import classify_sandbox_denial, resolve_jailed_path, scrub_secrets, scrubbed_subprocess_env
 from stratum.server import HarnessServerState, create_server
-from stratum.thread_projections import project_node_turn_counts, sync_node_projections
-try:
-    from tests.test_web_server import _http_request, _parse_sse
-except ModuleNotFoundError:
-    from test_web_server import _http_request, _parse_sse  # type: ignore[no-redef]
+from tests._http_helpers import http_request as _http_request, parse_sse as _parse_sse
 
 
 def test_security_sandbox_denial_classifier_and_helpers(tmp_path: Path) -> None:
@@ -137,11 +133,48 @@ def test_gates_file_ceiling_and_stdlib_non_cycle(tmp_path: Path) -> None:
     assert clean.passed is True
     assert clean.import_cycles == []
 
-    # Synthetic 651-line module triggers file_too_long
-    (pkg / "too_long.py").write_text("\n".join(f"X_{i} = {i}" for i in range(651)) + "\n", encoding="utf-8")
-    flagged = audit_python_tree(pkg)
-    assert flagged.passed is False
-    assert any(v.rule == "file_too_long" and "too_long.py" in v.location for v in flagged.violations)
+    # Large cohesive module (>650 lines) is allowed without artificial file-length splitting
+    (pkg / "cohesive_large.py").write_text("\n".join(f"X_{i} = {i}" for i in range(700)) + "\n", encoding="utf-8")
+    large_ok = audit_python_tree(pkg)
+    assert large_ok.passed is True
+    assert not any(v.rule == "file_too_long" for v in large_ok.violations)
+
+    # Raw os.replace outside fs_atomic.py is a hard AST error (H2), while fs_atomic.py itself is allowed
+    (pkg / "fs_atomic.py").write_text("import os\n\ndef atomic_write(a: str, b: str) -> None:\n    os.replace(a, b)\n", encoding="utf-8")
+    assert audit_python_tree(pkg).passed is True
+    (pkg / "raw_io.py").write_text("import os\n\ndef write_bad(a: str, b: str) -> None:\n    os.replace(a, b)\n", encoding="utf-8")
+    raw_io_rep = audit_python_tree(pkg)
+    assert raw_io_rep.passed is False
+    assert any(v.rule == "raw_os_replace" and "raw_io.py" in v.location for v in raw_io_rep.violations)
+    (pkg / "raw_io.py").unlink()
+
+    # Cross-object private attribute access (obj._secret) is a hard AST error (H4)
+    (pkg / "private_poke.py").write_text(
+        "def poke(other: object) -> object:\n    return other._internal\n",
+        encoding="utf-8",
+    )
+    priv_rep = audit_python_tree(pkg)
+    assert priv_rep.passed is False
+    assert any(v.rule == "cross_object_private_access" and "private_poke.py" in v.location for v in priv_rep.violations)
+    (pkg / "private_poke.py").unlink()
+
+    # Central subprocess env scrubber strips interpreter & credential leaks (H1)
+    env = scrubbed_subprocess_env(
+        base_env={
+            "PATH": "/usr/bin",
+            "PYTHONPATH": "/evil/site",
+            "PYTHONSTARTUP": "/evil/boot.py",
+            "GEMINI_API_KEY": "secret-123",
+            "OPENAI_API_KEY": "secret-456",
+            "CUSTOM_SAFE_VAR": "ok",
+        },
+        extra={"GIT_TERMINAL_PROMPT": "0"},
+    )
+    assert env["PATH"] == "/usr/bin"
+    assert env["CUSTOM_SAFE_VAR"] == "ok"
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    for stripped in ("PYTHONPATH", "PYTHONSTARTUP", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        assert stripped not in env
 
 
 def test_chat_sse_turn_state_and_static_es_headers(tmp_path: Path) -> None:

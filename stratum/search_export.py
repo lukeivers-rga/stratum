@@ -19,6 +19,7 @@ from typing import Any
 
 from stratum.contracts import now_iso_utc, strip_bidi_and_control
 from stratum.providers import PROVIDER_SPECS, infer_provider_from_model
+from stratum.security import SECRET_SCRUB_RE
 
 logger = logging.getLogger(__name__)
 
@@ -26,17 +27,13 @@ _MAX_QUERY_CHARS = 200
 _MAX_QUERY_TOKENS = 12
 _TOKEN_EXTRACT_RE = re.compile(r"[A-Za-z0-9_./@-]+")
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
-_SECRET_SCRUB_RE = re.compile(
-    r"(?:AIza[0-9A-Za-z_-]{16,}|sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}"
-    r"|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|Bearer\s+[A-Za-z0-9._+/=-]{10,})"
-)
 _FENCE_OPEN_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 
 
 def scrub_export_text(raw: str) -> str:
     """Scrub secret tokens and BiDi/control chars; replace em dashes ONLY outside fenced code blocks."""
     clean = strip_bidi_and_control(raw or "")
-    clean = _SECRET_SCRUB_RE.sub("[REDACTED_SECRET]", clean)
+    clean = SECRET_SCRUB_RE.sub("[REDACTED_SECRET]", clean)
     out_lines: list[str] = []
     open_char = ""
     open_len = 0

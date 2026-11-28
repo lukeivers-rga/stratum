@@ -22,7 +22,7 @@ from stratum.compose import (
     split_topic_from_turn,
 )
 from stratum.contracts import ApprovalDecision, SteerMessage
-from stratum.gates import audit_python_tree, audit_ui_html
+from stratum.gates import audit_python_tree
 from stratum.git_ops import GitConflictError, RollbackConflictError
 from stratum.mcp_client import MCP_PROTOCOL_VERSION
 from stratum.mcp_server import handle_mcp_jsonrpc
@@ -30,9 +30,7 @@ from stratum.media import MAX_MEDIA_BODY_BYTES, handle_media_artifact_get
 from stratum.perimeter import verify_loopback_request
 from stratum.profile_stack import ProfileTrait
 from stratum.security import is_within as _is_within
-from stratum.server_preview import _handle_preview_get, _send_json
-from stratum.stack_notes import _resolve_safe_workspace_file
-from stratum.server_runtime import (
+from stratum.server_preview import (
     MAX_JSON_BODY_BYTES,
     STATIC_CONTENT_TYPES,
     WEB_DIR,
@@ -47,8 +45,11 @@ from stratum.server_runtime import (
     _TURN_REMEMBER_RE,
     _TURN_ROLLBACK_RE,
     _TURN_SPLIT_RE,
+    _handle_preview_get,
     _package_version,
+    _send_json,
 )
+from stratum.stack_notes import _resolve_safe_workspace_file
 from stratum.server_streams import (
     _handle_chat_stream,
     _handle_events_stream,
@@ -56,7 +57,6 @@ from stratum.server_streams import (
     _handle_second_opinion_stream,
 )
 from stratum.skills import SkillPack, lint_skills
-from stratum.taste import TasteProfile, compile_editorial_feedback
 from stratum.terrain import compile_terrain_map
 
 logger = logging.getLogger(__name__)
@@ -170,37 +170,6 @@ def _get_traces(rt: HarnessServerState, q: dict[str, list[str]]) -> dict[str, An
     return {"path": rel, "content": target.read_text(encoding="utf-8")}
 
 
-def _handle_taste_post(runtime: HarnessServerState, body: dict[str, Any]) -> dict[str, Any]:
-    action = str(body.get("action") or "compile").strip().lower()
-    with runtime.state_lock:
-        revision_dict: dict[str, Any] | None = None
-        if action == "reset":
-            runtime.taste_profile = TasteProfile(name="none")
-            if runtime.taste_path.is_file():
-                runtime.taste_path.unlink()
-        elif action == "remove_repellor":
-            rid = str(body.get("rule_id") or "").strip()
-            runtime.taste_profile.repellors = [r for r in runtime.taste_profile.repellors if r.rule_id != rid]
-            runtime.save_taste_profile()
-        elif action == "remove_attractor":
-            tid = str(body.get("token_id") or "").strip()
-            runtime.taste_profile.attractor_checks = [c for c in runtime.taste_profile.attractor_checks if c.token_id != tid]
-            runtime.save_taste_profile()
-        else:
-            feedback = str(body.get("feedback") or "").strip()
-            if not feedback:
-                raise ValueError("Field 'feedback' is required to compile editorial taste.")
-            rev = compile_editorial_feedback(runtime.taste_profile, feedback)
-            runtime.save_taste_profile()
-            revision_dict = rev.to_dict()
-        enabled = runtime.taste_profile.is_configured()
-        return {
-            "taste": {**runtime.taste_profile.to_dict(), "enabled": enabled},
-            "zone_a_block": runtime.taste_profile.render_zone_a_block() if enabled else "",
-            "revision": revision_dict,
-        }
-
-
 def _handle_run_control(runtime: HarnessServerState, run_id: str, action: str, body: dict[str, Any]) -> tuple[HTTPStatus, dict[str, Any]]:
     if action == "approve":
         approval_id = str(body.get("approval_id") or "").strip()
@@ -276,10 +245,8 @@ def _handle_prompts_mutation(runtime: HarnessServerState, path: str, body: dict[
     with runtime.state_lock:
         if path == "/api/prompts/select":
             persona = body.get("persona")
-            inc_ref = body.get("include_reference_manual")
             runtime.prompt_loader.select_active(
                 persona=str(persona) if persona is not None else None,
-                include_reference_manual=bool(inc_ref) if inc_ref is not None else None,
             )
             payload = runtime.snapshot_prompts_payload(include_content=True)
             payload["status"] = "selected"
@@ -326,10 +293,8 @@ def _handle_node_pin(rt: HarnessServerState, node_id: str, body: dict[str, Any])
             node.pinned_to_index = bool(body["pinned_to_index"])
         if "drop_fact" in body:
             fact = str(body["drop_fact"])
-            node.pinned_facts = [f for f in node.pinned_facts if f != fact]
             node.pinned_constraints = [c for c in node.pinned_constraints if c.text != fact]
-            rt.engine.pinned_constraints = [c for c in rt.engine.pinned_constraints if not (c.get("topic_id") == node_id and c.get("text") == fact)]
-        rt.engine._save_topic(node)  # noqa: SLF001
+        rt.engine.save_topic(node)
         return {"node_id": node_id, "pinned_to_index": node.pinned_to_index}
 
 
@@ -359,13 +324,6 @@ def _handle_terrain(rt: HarnessServerState, body: dict[str, Any]) -> dict[str, A
     target = rt.resolve_safe_path(body.get("path"))
     rep = compile_terrain_map(target)
     return {"target": target.name, "report": rep.to_dict(), "markdown": rep.render_markdown()}
-
-
-def _handle_audit_ui(rt: HarnessServerState, body: dict[str, Any]) -> dict[str, Any]:
-    with rt.state_lock:
-        profile = rt.taste_profile if bool(body.get("use_taste_profile", True)) else None
-    rep = audit_ui_html(str(body.get("html") or ""), taste_profile=profile)
-    return {"report": rep.to_dict(), "profile_name": profile.name if profile else None}
 
 
 def _thread_envelope(rt: HarnessServerState, extra: dict[str, Any]) -> dict[str, Any]:
@@ -411,7 +369,6 @@ GET_EXACT_ROUTES: dict[str, Callable[[HarnessServerState, dict[str, list[str]]],
     "/api/state": _get_state,
     "/api/threads": lambda rt, _q: {"active_thread_id": rt.active_thread_id, "threads": rt.thread_store.list_threads(rt.active_runs)},
     "/api/timings": _get_timings,
-    "/api/taste": lambda rt, _q: (lambda on: {"taste": {**rt.taste_profile.to_dict(), "enabled": on}, "zone_a_block": rt.taste_profile.render_zone_a_block() if on else ""})(rt.taste_profile.is_configured()),
     "/api/skills": lambda rt, _q: (lambda sk: {"skills": [s.to_dict() for s in sk], "lint": lint_skills(sk)})(rt.skill_registry.list_skills()),
     "/api/profile": lambda rt, _q: {"profile": rt.profile_stack.to_dict()},
     "/api/lenses": lambda _rt, _q: {"lenses": list_second_opinion_lenses()},
@@ -448,8 +405,6 @@ POST_EXACT_ROUTES: dict[str, Callable[[HarnessServerState, dict[str, Any]], Any]
     "/api/terrain/refresh": lambda rt, _b: (lambda r: {"terrain_snapshot_id": r[1], "report": r[0].to_dict() if r[0] else None})(rt.prefix_cache.refresh_terrain()),
     "/api/terrain": _handle_terrain,
     "/api/audit-code": _handle_audit_code,
-    "/api/audit-ui": _handle_audit_ui,
-    "/api/taste": _handle_taste_post,
     "/api/skills": _handle_skills_post,
     "/api/profile": lambda rt, b: _handle_profile_mutation(rt, "POST", b),
     "/api/onboarding/complete": lambda rt, b: rt.complete_onboarding(b),

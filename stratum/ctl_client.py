@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from stratum.fs_atomic import resolve_state_base_dir
+from stratum.provider_common import iter_sse_events
 
 logger = logging.getLogger(__name__)
 
@@ -30,12 +32,7 @@ def normalize_base_url(url: str) -> str:
 
 
 def _runtime_token_path(port: int) -> Path:
-    env_state = (os.environ.get("STRATUM_STATE_DIR") or "").strip()
-    if env_state:
-        base = Path(env_state).expanduser().resolve()
-    else:
-        base = (Path.home() / ".local" / "state" / "stratum").resolve()
-    return base / "runtime" / f"{int(port)}.token"
+    return resolve_state_base_dir() / "runtime" / f"{int(port)}.token"
 
 
 def load_session_token_for_url(base_url: str, *, explicit_token: str = "") -> str:
@@ -146,23 +143,8 @@ def stream_chat_turn(
     acc: dict[str, Any] = {"events": [], "text_chunks": [], "done": {}, "metrics": {}, "error": "", "parse_errors": 0}
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            ev_name = "message"
-            data_lines: list[str] = []
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").replace("\r\n", "\n").rstrip("\r\n")
-                if not line:
-                    _record_sse_event(ev_name, data_lines, acc)
-                    ev_name = "message"
-                    data_lines = []
-                elif line.startswith(":"):
-                    continue
-                elif line.startswith("event:"):
-                    ev_name = line[6:].strip() or "message"
-                elif line.startswith("data:"):
-                    val = line[5:]
-                    data_lines.append(val[1:] if val.startswith(" ") else val)
-            if data_lines:
-                _record_sse_event(ev_name, data_lines, acc)
+            for ev_name, raw_data in iter_sse_events(resp):
+                _record_sse_event(ev_name or "message", [raw_data], acc)
     except urllib.error.HTTPError as exc:
         err_raw = exc.read().decode("utf-8", errors="replace")
         raise ControlClientError(f"HTTP {exc.code} on POST /api/chat: {err_raw[:300]}") from exc
@@ -211,11 +193,3 @@ def resolve_approval_by_id(
         method="POST",
         payload={"approval_id": approval_id, "decision": decision, "note": note, "pattern": pattern},
     )
-
-
-def load_html_input(file_or_html: str) -> str:
-    """Read HTML from a file path if it exists on disk, otherwise treat the string as raw HTML."""
-    p = Path(file_or_html)
-    if p.is_file():
-        return p.read_text(encoding="utf-8")
-    return file_or_html

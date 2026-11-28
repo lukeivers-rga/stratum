@@ -13,9 +13,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
-import os
 import re
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -28,16 +26,16 @@ from stratum.engine import (
     extract_text_from_content,
     make_user_step,
 )
-from stratum.gates import GateViolation, audit_python_architecture, audit_ui_html, run_regex_gate
+from stratum.fs_atomic import atomic_write_json
+from stratum.gates import GateViolation, audit_python_architecture, run_regex_gate
 from stratum.mcp_client import McpRegistry, McpSkillSummary
 from stratum.prompts import lint_prompt_file
 from stratum.stacks import BANNED_BUZZWORDS
-from stratum.taste import TasteProfile
 from stratum.terrain import TerrainReport
 
 logger = logging.getLogger(__name__)
 
-VALID_GATE_KINDS = frozenset({"ast_gate", "ui_gate", "regex_check", "command_check", "review_stack"})
+VALID_GATE_KINDS = frozenset({"ast_gate", "regex_check", "command_check", "review_stack"})
 _SKILL_TAG_RE = re.compile(r"/skill:((?:mcp:[a-z0-9_-]+:)?[a-z0-9][a-z0-9_-]{1,48})\b", re.IGNORECASE)
 _SKILL_SLUG_RE = re.compile(r"^(?:mcp:[a-z0-9_-]{1,32}:)?[a-z0-9][a-z0-9_-]{1,48}$")
 
@@ -310,12 +308,8 @@ class SkillRegistry:
             if errs:
                 raise ValueError("Skill lint failed: " + "; ".join(errs))
         target_dir = self.override_dir if (to_override and self.override_dir is not None) else self.skills_dir
-        target_dir.mkdir(parents=True, exist_ok=True)
         fp = target_dir / f"{skill.slug}.json"
-        tmp = fp.with_name(f".{fp.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-        tmp.write_text(json.dumps(skill.to_dict(), indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, fp)
-        return fp
+        return atomic_write_json(fp, skill.to_dict())
 
     def record_outcome(
         self,
@@ -543,27 +537,12 @@ class SkillGateResult:
         }
 
 
-def _extract_html_for_ui_gate(workspace_root: Path, modified_files: list[str], draft_text: str) -> str:
-    for rel in modified_files:
-        if rel.endswith((".html", ".htm")):
-            fp = (workspace_root / rel).resolve()
-            if fp.is_file():
-                return fp.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"```html\s*(.*?)```", draft_text, re.IGNORECASE | re.DOTALL)
-    if m:
-        return m.group(1)
-    if "<html" in draft_text.lower() or "<style" in draft_text.lower():
-        return draft_text
-    return ""
-
-
 def execute_skill_gate(
     skill: SkillPack,
     *,
     workspace_root: Path,
     draft_text: str,
     modified_files: list[str],
-    taste_profile: TasteProfile | None = None,
     command_runner: Callable[[str], tuple[str, bool]] | None = None,
 ) -> SkillGateResult:
     """Execute a skill's mechanical_gate deterministically against modified files or draft text."""
@@ -589,13 +568,6 @@ def execute_skill_gate(
             violations.extend(rep.violations)
         passed = not any(v.severity == "error" for v in violations) and worst_score >= min_score
         return SkillGateResult(skill.slug, kind, passed, blocking, tuple(violations), f"AST gate score={worst_score}/100 ({len(violations)} violations).")
-
-    if kind == "ui_gate":
-        html = _extract_html_for_ui_gate(workspace_root, modified_files, draft_text)
-        if not html:
-            return SkillGateResult(skill.slug, kind, True, blocking, (), "No HTML artifact to UI-audit.")
-        rep = audit_ui_html(html, taste_profile=taste_profile)
-        return SkillGateResult(skill.slug, kind, rep.passed, blocking, tuple(rep.violations), f"UI gate score={rep.ui_gate_score}/100.")
 
     if kind == "regex_check":
         viols = run_regex_gate(

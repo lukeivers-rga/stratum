@@ -1,18 +1,12 @@
 """Cross-platform zero-dependency secret storage for Stratum.
 
 Resolution order:
-  1. Environment variable (`GEMINI_API_KEY`)
+  1. Environment variable (e.g. `GEMINI_API_KEY`)
   2. Native OS secret store:
      - macOS: Keychain (`security` CLI; writes via stdin pipe to avoid argv exposure)
      - Linux: Secret Service (`secret-tool` CLI; writes via stdin pipe)
      - Windows: DPAPI (`CryptProtectData` / `CryptUnprotectData` via stdlib `ctypes`)
   3. Protected out-of-workspace local config file (`<config_dir>/secrets.json`, atomic `0o600`)
-
-Security invariants:
-  - Secret values are NEVER printed, logged, or embedded in exception messages.
-  - Fallback config files live strictly under `<config_dir>` (respecting
-    `STRATUM_CONFIG_DIR`), never inside a project workspace.
-  - Symlinks pointing outside `<config_dir>` are always rejected.
 """
 from __future__ import annotations
 
@@ -25,10 +19,10 @@ import shutil
 import subprocess
 import sys
 import threading
-import uuid
 from pathlib import Path
 from typing import Any
 
+from stratum.fs_atomic import DEFAULT_USER_CONFIG_DIR, atomic_write_json, resolve_config_dir as _resolve_config_dir
 from stratum.security import is_within as _is_within
 
 logger = logging.getLogger(__name__)
@@ -36,9 +30,6 @@ _SECRETS_FILE_LOCK = threading.RLock()
 
 DEFAULT_SERVICE_NAME = "GEMINI_API_KEY"
 DEFAULT_ACCOUNT_NAME = "stratum"
-LEGACY_ACCOUNT_NAME = "stack-harness"
-DEFAULT_USER_CONFIG_DIR = Path.home() / ".config" / "stratum"
-LEGACY_USER_CONFIG_DIR = Path.home() / ".config" / "stack-harness"
 SECRETS_FILENAME = "secrets.json"
 DPAPI_FILENAME = "secrets.dpapi.json"
 MAX_API_KEY_LENGTH = 512
@@ -56,12 +47,9 @@ STORAGE_LABELS: dict[str, str] = {
 
 def resolve_config_dir(config_dir: Path | str | None = None) -> Path:
     """Resolve out-of-workspace user config directory."""
-    if config_dir is not None:
-        return Path(config_dir).expanduser().resolve()
-    env_raw = (os.environ.get("STRATUM_CONFIG_DIR") or "").strip()
-    if env_raw:
-        return Path(env_raw).expanduser().resolve()
-    return DEFAULT_USER_CONFIG_DIR.resolve()
+    if config_dir is None and not (os.environ.get("STRATUM_CONFIG_DIR") or "").strip():
+        return DEFAULT_USER_CONFIG_DIR.resolve()
+    return _resolve_config_dir(config_dir)
 
 
 def detect_storage_backend() -> tuple[str, str]:
@@ -120,27 +108,6 @@ def _safe_config_file(cfg_dir: Path, filename: str, *, create_dir: bool = False)
     return target
 
 
-def _atomic_write_json_0600(target: Path, payload: dict[str, Any]) -> None:
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    raw = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    try:
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, raw)
-        finally:
-            os.close(fd)
-        if os.name == "posix":
-            os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
-    except BaseException:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError as unlink_exc:
-                logger.debug("Failed removing temp secret file %s: %s", tmp.name, unlink_exc)
-        raise
-
-
 def _read_json_map(target: Path | None) -> dict[str, str]:
     if target is None or not target.is_file():
         return {}
@@ -170,12 +137,10 @@ def _run_secret_cmd(argv: list[str], *, stdin_text: str | None = None, label: st
 
 
 def _read_macos_keychain(service: str, account: str = DEFAULT_ACCOUNT_NAME) -> str | None:
-    # Prefer Stratum account first, with read-only fallback to legacy stack-harness and service-only items.
-    cmds: list[list[str]] = [["security", "find-generic-password", "-a", account, "-s", service, "-w"]]
-    if account == DEFAULT_ACCOUNT_NAME:
-        cmds.append(["security", "find-generic-password", "-a", LEGACY_ACCOUNT_NAME, "-s", service, "-w"])
-    cmds.append(["security", "find-generic-password", "-s", service, "-w"])
-    for cmd in cmds:
+    for cmd in (
+        ["security", "find-generic-password", "-a", account, "-s", service, "-w"],
+        ["security", "find-generic-password", "-s", service, "-w"],
+    ):
         proc = _run_secret_cmd(cmd, label="macOS Keychain lookup")
         if proc is not None and proc.returncode == 0:
             val = (proc.stdout or "").strip()
@@ -187,7 +152,6 @@ def _read_macos_keychain(service: str, account: str = DEFAULT_ACCOUNT_NAME) -> s
 def _write_macos_keychain(service: str, account: str, secret: str) -> bool:
     if not shutil.which("security"):
         return False
-    # Pass command over stdin to `security -i` so the secret never appears in process argv.
     cmd_line = f'add-generic-password -U -a "{account}" -s "{service}" -w "{secret}"\n'
     proc = _run_secret_cmd(["security", "-i"], stdin_text=cmd_line, label="macOS Keychain write")
     return proc is not None and proc.returncode == 0
@@ -197,11 +161,10 @@ def _delete_macos_keychain(service: str, account: str = DEFAULT_ACCOUNT_NAME) ->
     if not shutil.which("security"):
         return False
     deleted = False
-    cmds: list[list[str]] = [["security", "delete-generic-password", "-a", account, "-s", service]]
-    if account == DEFAULT_ACCOUNT_NAME:
-        cmds.append(["security", "delete-generic-password", "-a", LEGACY_ACCOUNT_NAME, "-s", service])
-    cmds.append(["security", "delete-generic-password", "-s", service])
-    for cmd in cmds:
+    for cmd in (
+        ["security", "delete-generic-password", "-a", account, "-s", service],
+        ["security", "delete-generic-password", "-s", service],
+    ):
         proc = _run_secret_cmd(cmd, label="macOS Keychain delete")
         if proc is not None and proc.returncode == 0:
             deleted = True
@@ -211,16 +174,14 @@ def _delete_macos_keychain(service: str, account: str = DEFAULT_ACCOUNT_NAME) ->
 def _read_linux_secret_service(service: str, account: str) -> str | None:
     if not shutil.which("secret-tool"):
         return None
-    accounts = [account, LEGACY_ACCOUNT_NAME] if account == DEFAULT_ACCOUNT_NAME else [account]
-    for acct in accounts:
-        proc = _run_secret_cmd(
-            ["secret-tool", "lookup", "service", service, "account", acct],
-            label="Linux secret-tool lookup",
-        )
-        if proc is not None and proc.returncode == 0:
-            val = (proc.stdout or "").strip()
-            if val:
-                return val
+    proc = _run_secret_cmd(
+        ["secret-tool", "lookup", "service", service, "account", account],
+        label="Linux secret-tool lookup",
+    )
+    if proc is not None and proc.returncode == 0:
+        val = (proc.stdout or "").strip()
+        if val:
+            return val
     return None
 
 
@@ -229,13 +190,8 @@ def _write_linux_secret_service(service: str, account: str, secret: str) -> bool
         return False
     proc = _run_secret_cmd(
         [
-            "secret-tool",
-            "store",
-            "--label=Stratum API Key",
-            "service",
-            service,
-            "account",
-            account,
+            "secret-tool", "store", "--label=Stratum API Key",
+            "service", service, "account", account,
         ],
         stdin_text=secret,
         label="Linux secret-tool store",
@@ -246,16 +202,11 @@ def _write_linux_secret_service(service: str, account: str, secret: str) -> bool
 def _delete_linux_secret_service(service: str, account: str) -> bool:
     if not shutil.which("secret-tool"):
         return False
-    accounts = [account, LEGACY_ACCOUNT_NAME] if account == DEFAULT_ACCOUNT_NAME else [account]
-    deleted = False
-    for acct in accounts:
-        proc = _run_secret_cmd(
-            ["secret-tool", "clear", "service", service, "account", acct],
-            label="Linux secret-tool clear",
-        )
-        if proc is not None and proc.returncode == 0:
-            deleted = True
-    return deleted
+    proc = _run_secret_cmd(
+        ["secret-tool", "clear", "service", service, "account", account],
+        label="Linux secret-tool clear",
+    )
+    return proc is not None and proc.returncode == 0
 
 
 class _DataBlob(ctypes.Structure):
@@ -348,7 +299,7 @@ def _write_windows_dpapi(service: str, secret: str, cfg_dir: Path) -> bool:
             return False
         entries = _read_json_map(target)
         entries[service] = base64.b64encode(encrypted).decode("ascii")
-        _atomic_write_json_0600(target, entries)
+        atomic_write_json(target, entries, sort_keys=True)
     return True
 
 
@@ -365,7 +316,7 @@ def _write_file_fallback(service: str, secret: str, cfg_dir: Path) -> None:
             raise RuntimeError("Refusing to write secret to unsafe config path.")
         entries = _read_json_map(target)
         entries[service] = secret
-        _atomic_write_json_0600(target, entries)
+        atomic_write_json(target, entries, sort_keys=True)
 
 
 def _remove_file_entry(service: str, cfg_dir: Path, filename: str) -> bool:
@@ -378,7 +329,7 @@ def _remove_file_entry(service: str, cfg_dir: Path, filename: str) -> bool:
             return False
         del entries[service]
         if entries:
-            _atomic_write_json_0600(target, entries)
+            atomic_write_json(target, entries, sort_keys=True)
         else:
             try:
                 target.unlink()
@@ -403,8 +354,6 @@ def load_api_key_with_source(
         return env_key, "env"
 
     cfg_dir = resolve_config_dir(config_dir)
-    allow_legacy_dir = (config_dir is None) and not (os.environ.get("STRATUM_CONFIG_DIR") or "").strip()
-    legacy_dir = LEGACY_USER_CONFIG_DIR.resolve() if allow_legacy_dir else None
     if sys.platform == "darwin":
         kc_val = _read_macos_keychain(service, acct)
         if kc_val:
@@ -417,18 +366,10 @@ def load_api_key_with_source(
         dp_val = _read_windows_dpapi(service, cfg_dir)
         if dp_val:
             return dp_val, "dpapi"
-        if legacy_dir is not None and legacy_dir != cfg_dir:
-            leg_dp = _read_windows_dpapi(service, legacy_dir)
-            if leg_dp:
-                return leg_dp, "dpapi"
 
     file_val = _read_file_fallback(service, cfg_dir)
     if file_val:
         return file_val, "file"
-    if legacy_dir is not None and legacy_dir != cfg_dir:
-        leg_file = _read_file_fallback(service, legacy_dir)
-        if leg_file:
-            return leg_file, "file"
 
     raise RuntimeError(
         f"{service} not found in environment, OS secret store, or local config "
@@ -501,8 +442,6 @@ __all__ = [
     "DEFAULT_SERVICE_NAME",
     "DEFAULT_USER_CONFIG_DIR",
     "DPAPI_FILENAME",
-    "LEGACY_ACCOUNT_NAME",
-    "LEGACY_USER_CONFIG_DIR",
     "SECRETS_FILENAME",
     "STORAGE_LABELS",
     "delete_api_key",

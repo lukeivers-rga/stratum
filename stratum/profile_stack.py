@@ -27,7 +27,6 @@ from stratum.profile_types import (
     strip_fenced_and_quoted,
     verify_polish_invariants,
 )
-from stratum.taste import TasteProfile
 
 logger = logging.getLogger(__name__)
 
@@ -131,29 +130,6 @@ class ProfileObserver:
             except ValueError as exc:
                 logger.debug("Skipping denial trait due to lint: %s", exc)
         return observed
-
-    def sync_taste_profile(self, profile: UserProfileStack, taste_profile: TasteProfile, *, turn_id: int = 0) -> list[ProfileTrait]:
-        if profile.auto_learning_paused:
-            return []
-        synced: list[ProfileTrait] = []
-        for rep in taste_profile.repellors[:6]:
-            trait = ProfileTrait(
-                trait_id=f"ui_{rep.rule_id}"[:54],
-                dimension="aesthetic_and_craft",
-                scope="ui",
-                polarity="repellor",
-                statement=rep.barrier.replace("\u2014", " - ")[:200],
-                status="confirmed",
-                confidence=0.90,
-                evidence_turn_ids=[turn_id] if turn_id else [],
-                evidence_snippets=[f"Taste rule: {rep.rule_id}"],
-                provenance=TrustTier.T1_HUMAN_DIRECT,
-            )
-            try:
-                synced.append(profile.add_or_reinforce(trait))
-            except ValueError as exc:
-                logger.debug("Skipping taste trait %s due to lint: %s", rep.rule_id, exc)
-        return synced
 
 
 def should_trigger_recipient_review(

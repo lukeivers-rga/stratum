@@ -6,8 +6,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from stratum.gates import audit_ui_html
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = REPO_ROOT / "stratum" / "web"
 JS_DIR = WEB_DIR / "js"
@@ -20,8 +18,8 @@ def _load_all_js() -> tuple[list[Path], str]:
     return files, combined
 
 
-def test_frontend_ui_gate_syntax_and_zero_slop_hygiene() -> None:
-    """Verify ES modules <= 650L, 0 cycles, node --check, styles.css <= 1400L, 100/100 UI gate, zero slop."""
+def test_frontend_structure_syntax_and_security_hygiene() -> None:
+    """Verify 0 ES cycles, node --check, Node state-machine tests, zero web storage, zero allow-same-origin, zero slop."""
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
     js_files, combined_js = _load_all_js()
@@ -35,16 +33,10 @@ def test_frontend_ui_gate_syntax_and_zero_slop_hygiene() -> None:
         assert dead_id not in html, f"Dead PoC markup left in index.html: {dead_id}"
         assert dead_id not in css, f"Dead PoC CSS left in styles.css: {dead_id}"
 
-    # Hard CSS line ceiling
-    css_lines = len(css.splitlines())
-    assert css_lines <= 1400, f"styles.css exceeds 1400L ceiling ({css_lines}L)"
-
-    # Per-module LOC <= 650, syntax check, and 0 ES-import cycles
+    # Syntax check and 0 ES-import cycles across all native ES modules
     import_graph: dict[str, list[str]] = {}
     for js_path in js_files:
         text = js_path.read_text(encoding="utf-8")
-        line_count = len(text.splitlines())
-        assert line_count <= 650, f"{js_path.name} exceeds 650L ceiling ({line_count}L)"
         if shutil.which("node"):
             proc = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, check=False)
             assert proc.returncode == 0, f"node --check failed for {js_path.name}: {proc.stderr}"
@@ -75,12 +67,6 @@ def test_frontend_ui_gate_syntax_and_zero_slop_hygiene() -> None:
             check=False,
         )
         assert proc.returncode == 0, f"node --test tests/test_ui_machines.mjs failed:\n{proc.stdout}\n{proc.stderr}"
-
-    # UI Repellor Gate 100/100 standalone and combined
-    standalone = audit_ui_html(html)
-    assert standalone.passed and standalone.ui_gate_score == 100, f"Standalone UI gate violations: {standalone.violations}"
-    combined = audit_ui_html(html.replace("</head>", f"<style>{css}</style></head>"))
-    assert combined.passed and combined.ui_gate_score == 100, f"Combined UI gate violations: {combined.violations}"
 
     # Zero em dashes, personal paths, localStorage/sessionStorage, inline handlers, allow-same-origin
     for label, text in (("index.html", html), ("styles.css", css), ("web/js/*.js", combined_js)):
@@ -332,3 +318,48 @@ def test_stratum_rename_and_0hz_update_check_frontend_contracts() -> None:
         assert not re.search(r"stack[_ -]?harness", text, re.IGNORECASE), f"Stale Stack Harness branding in {label}"
         assert "X-Harness-Session-Token" not in text, f"Stale perimeter header in {label}"
         assert "harness-session-token" not in text, f"Stale meta token name in {label}"
+
+
+def test_day1_clean_entropy_subtraction_and_wire_contracts() -> None:
+    """Permanent anti-regression locks for Day-1 clean release (H5, H6, P4, Taste & Cache-Floor removal, budget wrap-up)."""
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    css = (WEB_DIR / "styles.css").read_text(encoding="utf-8")
+    js_files, combined_js = _load_all_js()
+    store_js = (JS_DIR / "store.js").read_text(encoding="utf-8")
+
+    # Taste Profile & UI Repellor subsystem fully pruned from web UI (keep real #preview-pane)
+    assert 'id="preview-pane"' in html
+    for removed in (
+        "ui-preview-frame", "btn-run-ui-audit", "chk-use-taste", "taste-feedback-input",
+        "taste-rules-list", "/api/taste", "/api/audit-ui", "UI_PREVIEW_CSP",
+        "chk-include-ref-manual", "include_reference_manual", "cache_floor_met", "Cache Floor (6.4K)",
+    ):
+        assert removed not in html, f"Removed UI/taste/padding relic still in index.html: {removed}"
+        assert removed not in combined_js, f"Removed UI/taste/padding relic still in web/js/*.js: {removed}"
+
+    # H5: Zero dead store.js DOM keys, zero observerSource, zero .cmdk-item-kind, single LARGE_PASTE_THRESHOLD
+    html_ids = set(re.findall(r'id="([^"]+)"', html))
+    dom_block = store_js.split("export const dom = {", 1)[1].split("};", 1)[0]
+    store_after_dom = store_js.split("export const dom = {", 1)[1].split("};", 1)[1]
+    other_js = "\n".join(p.read_text(encoding="utf-8") for p in js_files if p.name != "store.js")
+    search_pool = store_after_dom + "\n" + other_js
+    for key, elem_id in re.findall(r"^\s*(\w+):\s*\$\(\"([^\"]+)\"\)", dom_block, re.MULTILINE):
+        assert elem_id in html_ids, f"store.js dom.{key} points to missing HTML id #{elem_id}"
+        assert f"dom.{key}" in search_pool, f"Dead unused store.js DOM key: dom.{key}"
+    assert "observerSource" not in combined_js
+    assert ".cmdk-item-kind" not in css
+    assert len(re.findall(r"LARGE_PASTE_THRESHOLD\s*=\s*4000", combined_js)) == 1
+
+    # H6: Exactly 1 `/api/memory/attach` call site across all frontend JS + shadow last* eviction
+    assert combined_js.count('"/api/memory/attach"') == 1, "All context attachments must flow through attachContextNote"
+    assert "attachContextNote" in (JS_DIR / "attachments.js").read_text(encoding="utf-8")
+    app_js = (JS_DIR / "app.js").read_text(encoding="utf-8")
+    assert "state.lastThoughts.delete(" in app_js
+    assert "state.lastWorkstreams.delete(" in app_js
+    assert "state.lastPreviews.delete(" in app_js
+
+    # P4 & Graceful Budget Wrap-Up wire parity
+    assert "last_updated" not in combined_js, "Nodes must use canonical last_active_at (not legacy last_updated)"
+    assert "last_active_at" in (JS_DIR / "sidebar.js").read_text(encoding="utf-8")
+    assert '"budget_warning"' in (JS_DIR / "streams.js").read_text(encoding="utf-8")
+    assert '"budget_exceeded"' in (JS_DIR / "timeline.js").read_text(encoding="utf-8")

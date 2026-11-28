@@ -32,7 +32,6 @@ _IMMUTABLE_BASENAMES = frozenset({
     "mcp_config.json",
     "scars.jsonl",
     "user_profile.json",
-    "taste_profile.json",
     "mcp_manifest_lock.json",
     "secrets.json",
     "secrets.dpapi.json",
@@ -46,45 +45,16 @@ _IMMUTABLE_BASENAMES = frozenset({
     "search_index.sqlite-shm",
 })
 
-_IMMUTABLE_DIR_NAMES = frozenset({
-    ".git",
-    ".thread_state",
-    ".stratum",
-    ".stack-harness",
-    ".vscode",
-})
+from stratum.security import (
+    IMMUTABLE_HARNESS_DIRS,
+    SUBPROCESS_SCRUB_ENV_EXACT as _SUBPROCESS_SCRUB_EXACT,
+    SUBPROCESS_SCRUB_ENV_PREFIXES as _SUBPROCESS_SCRUB_PREFIXES,
+    SUBPROCESS_SCRUB_ENV_TOKENS as _SUBPROCESS_SCRUB_TOKENS,
+    scrubbed_subprocess_env as _scrubbed_subprocess_env,
+)
 
-_SUBPROCESS_SCRUB_EXACT = frozenset({
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "STRATUM_CONFIG_DIR",
-    "STRATUM_STATE_DIR",
-    "STACK_HARNESS_CONFIG_DIR",
-    "STACK_HARNESS_STATE_DIR",
-    "PYTHONPATH",
-    "PYTHONSTARTUP",
-})
-_SUBPROCESS_SCRUB_PREFIXES = ("AWS_", "GOOGLE_", "AZURE_", "GCP_", "STRATUM_", "STACK_HARNESS_")
-_SUBPROCESS_SCRUB_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIAL")
-
-
-def _scrubbed_subprocess_env(*, extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Return a clean subprocess environment with host secrets and PYTHONPATH removed."""
-    clean: dict[str, str] = {}
-    for k, v in os.environ.items():
-        up = k.upper()
-        if up in _SUBPROCESS_SCRUB_EXACT:
-            continue
-        if up.startswith(_SUBPROCESS_SCRUB_PREFIXES) or up.endswith(_SUBPROCESS_SCRUB_SUFFIXES):
-            continue
-        clean[k] = v
-    if extra:
-        clean.update(extra)
-    return clean
+_IMMUTABLE_DIR_NAMES = IMMUTABLE_HARNESS_DIRS | frozenset({".vscode"})
+_SUBPROCESS_SCRUB_SUFFIXES = _SUBPROCESS_SCRUB_TOKENS
 
 
 

@@ -14,6 +14,7 @@ from typing import Any
 
 from stratum.contracts import TrustTier, is_valid_scope_slug, now_iso_utc
 from stratum.packs import BANNED_BUZZWORDS
+from stratum.security import SECRET_SCRUB_RE
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +126,7 @@ _SYCOPHANCY_PATTERNS = (
 _PII_PATTERNS = (
     re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
     re.compile(r"(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+)"),
-    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,})\b"),
+    SECRET_SCRUB_RE,
     re.compile(r"\b(?:\d{3}-\d{2}-\d{4}|\d{3}-\d{3}-\d{4}|(?:\d{4}[-\s]?){3}\d{4})\b"),
 )
 
@@ -281,16 +282,14 @@ class UserProfileStack:
         self.traits = loaded
 
     def save(self) -> Path:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        from stratum.fs_atomic import atomic_write_json
+
         payload = {
             "schema_version": 1,
             "auto_learning_paused": self.auto_learning_paused,
             "traits": [t.to_dict() for t in self.traits],
         }
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)
-        return self.path
+        return atomic_write_json(self.path, payload, mode=0o600)
 
     def prune_expired(self, *, now: datetime | None = None) -> list[str]:
         removed: list[str] = []

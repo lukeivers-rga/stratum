@@ -19,8 +19,13 @@ from stratum.media import load_media_blocks_for_notes
 from stratum.perimeter import verify_loopback_request
 from stratum.permanent_thread import PermanentThreadEngine
 from stratum.relay import run_relay_pipeline, validate_relay_budget_cap
-from stratum.server_preview import build_preview_url, evaluate_turn_gate, is_previewable_relpath
-from stratum.server_runtime import LENS_TO_THINKING, VALID_THINKING_LEVELS
+from stratum.server_preview import (
+    LENS_TO_THINKING,
+    VALID_THINKING_LEVELS,
+    build_preview_url,
+    evaluate_turn_gate,
+    is_previewable_relpath,
+)
 from stratum.stack_notes import _resolve_safe_workspace_file
 from stratum.tools import WorkspaceTools
 
@@ -376,7 +381,7 @@ def _handle_chat_stream(handler: BaseHTTPRequestHandler, runtime: HarnessServerS
                 tools=ws_tools, tools_mode=opts["req_tools_mode"], max_steps=runtime.max_steps, run_id=run_id,
                 steer_queue=steer_queue, cancel_token=cancel_token, active_runs=runtime.active_runs,
                 skill_registry=runtime.skill_registry, terrain=runtime.prefix_cache.terrain,
-                taste_profile=runtime.taste_profile if runtime.taste_profile.is_configured() else None, profile_stack=runtime.profile_stack,
+                profile_stack=runtime.profile_stack,
                 review_backend=review_backend, router_backend=router_backend,
                 persona_register=persona_reg, provenance=opts["provenance"], taint_source=opts["taint_src"], thread_id=thread_id,
                 memory_store=runtime.memory_store, workspace_root=runtime.workspace_root,
@@ -544,7 +549,7 @@ def _handle_relay_stream(handler: BaseHTTPRequestHandler, runtime: HarnessServer
             def _mk_backend() -> InteractionsBackend:
                 if runtime.backend_factory is not None:
                     return runtime.backend_factory()
-                client = runtime._get_live_client()
+                client = runtime.get_live_client()
                 cap = cap_override if cap_override is not None else runtime.run_max_usd
                 return BudgetedBackend(client, ledger=ledger, run_id=run_id, run_max_usd=cap, role="relay_stage", provider=runtime.provider)
 

@@ -30,13 +30,16 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from google.genai._gaos.types.interactions import CreateModelInteraction
+try:
+    from google.genai._gaos.types.interactions import CreateModelInteraction
+except ImportError:
+    CreateModelInteraction = None  # type: ignore[assignment,misc]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from stratum import cli, engine, folding, gates, permanent_thread, stacks, taste, terrain, tools
+from stratum import cli, engine, folding, gates, permanent_thread, secrets, stacks, terrain, tools
 
 
 # ---------------------------------------------------------------------------
@@ -119,17 +122,17 @@ def test_verified_pricing_and_cost_calculation() -> None:
 
 def test_api_key_loader_env_and_keychain_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "test-env-secret-value")
-    assert engine.load_api_key() == "test-env-secret-value"
+    assert secrets.load_api_key() == "test-env-secret-value"
 
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     fake_proc = mock.Mock(returncode=0, stdout="test-keychain-secret\n")
     with mock.patch("subprocess.run", return_value=fake_proc):
-        assert engine.load_api_key() == "test-keychain-secret"
+        assert secrets.load_api_key() == "test-keychain-secret"
 
     fail_proc = mock.Mock(returncode=44, stdout="", stderr="not found")
     with mock.patch("subprocess.run", return_value=fail_proc):
         with pytest.raises(RuntimeError) as exc_info:
-            engine.load_api_key()
+            secrets.load_api_key()
         assert "test-keychain-secret" not in str(exc_info.value)
 
 
@@ -425,7 +428,7 @@ def test_stacks_builtin_packs_compile_prefix_provisional_expiry_and_scars(tmp_pa
     reg = stacks.PackRegistry()
     built_in = reg.list_packs()
     slugs = {p.slug for p in built_in}
-    assert {"diligence", "ui_repellor", "arch_exemplar", "permanent_ops"} <= slugs
+    assert {"diligence", "arch_exemplar", "permanent_ops"} <= slugs
 
     for pack in built_in:
         errs = stacks.lint_pack(pack)
@@ -459,7 +462,7 @@ def test_stacks_builtin_packs_compile_prefix_provisional_expiry_and_scars(tmp_pa
         scar_store=scar_store,
         scope="diligence",
     )
-    assert compiled.est_total_prefix_tokens >= 4500, f"Expected >= 4500 tokens, got {compiled.est_total_prefix_tokens}"
+    assert compiled.est_total_prefix_tokens >= 1500, f"Expected >= 1500 tokens, got {compiled.est_total_prefix_tokens}"
     assert compiled.scars_included == 1
     assert "Zone A:" in compiled.system_instruction
     assert "Zone B:" in compiled.system_instruction
@@ -666,80 +669,6 @@ def test_python_ast_architecture_gate_catches_bad_code_and_passes_clean_code(tmp
     assert not any(v.rule == "silent_exception_swallow" for v in self_report.violations)
 
 
-def test_ui_repellor_gate_and_live_dual_pole_taste_compiler(tmp_path: Path) -> None:
-    slop_html = """<!doctype html>
-    <html><head><style>
-      body { font-family: 'Inter', sans-serif; background: linear-gradient(135deg, #6366f1, #a855f7); }
-      .card { background: #ffffff; border-radius: 24px; box-shadow: 0 20px 40px rgba(0,0,0,0.2); }
-      .panel { border-radius: 20px; box-shadow: 0 12px 24px rgba(0,0,0,0.15); }
-      .pill { border-radius: 18px; box-shadow: 0 8px 16px rgba(0,0,0,0.12); }
-      .badge { box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
-    </style></head>
-    <body>
-      <h1>Unlock the future of seamless workflows</h1>
-      <p>Supercharge your team with our next-generation all-in-one platform.</p>
-    </body></html>"""
-
-    slop_report = gates.audit_ui_html(slop_html)
-    slop_rules = {v.rule for v in slop_report.violations}
-    assert not slop_report.passed
-    assert slop_report.ui_gate_score < 50
-    assert "purple_indigo_gradient" in slop_rules
-    assert "generic_font_fallback" in slop_rules
-    assert "excessive_box_shadow" in slop_rules
-    assert "rounded_card_sprawl" in slop_rules
-    assert "slop_copy_buzzwords" in slop_rules
-
-    # Now compile real editorial feedback into a Dual-Pole TasteProfile
-    profile = taste.TasteProfile(name="editorial-ledger")
-    rev = taste.compile_editorial_feedback(
-        profile,
-        "I hate the rounded white cards and drop shadows, love the tight Swiss hairline table and warm cream paper with serif headings",
-    )
-    assert "repel_rounded_cards" in rev.added_repellors
-    assert "repel_drop_shadows" in rev.added_repellors
-    assert "attractor_swiss_hairline" in rev.added_attractors
-    assert "attractor_warm_cream_paper" in rev.added_attractors
-    assert "attractor_editorial_serif" in rev.added_attractors
-
-    # Save & reload JSON roundtrip + Zone A rendering
-    p_path = profile.save(tmp_path / "taste_profile.json")
-    reloaded = taste.TasteProfile.load(p_path)
-    zone_a = reloaded.render_zone_a_block()
-    assert "Positive Attractors" in zone_a
-    assert "Positive Structural Repellors" in zone_a
-    assert "\u2014" not in zone_a
-
-    # A clean Swiss warm-cream hairline HTML passes with 100/100 and all attractors matched!
-    clean_html = """<!doctype html>
-    <html><head><style>
-      body { background: #f7f3ea; color: #18181b; font-family: 'Newsreader', Georgia, serif; }
-      table { width: 100%; border-collapse: collapse; border: 1px solid #d6cfc2; font-family: 'IBM Plex Mono', monospace; }
-      th, td { border-bottom: 1px solid #d6cfc2; padding: 8px 10px; border-radius: 0px; }
-    </style></head>
-    <body>
-      <main>
-        <h1>Q4 Operating Ledger</h1>
-        <table><thead><tr><th>Metric</th><th>Value</th></tr></thead>
-        <tbody><tr><td>Normalized ARR</td><td>$3,580,000</td></tr></tbody></table>
-      </main>
-    </body></html>"""
-
-    clean_report = gates.audit_ui_html(clean_html, taste_profile=reloaded)
-    assert clean_report.passed, f"Unexpected UI violations: {clean_report.violations}"
-    assert clean_report.ui_gate_score == 100
-    assert len(clean_report.attractors_missing) == 0
-    assert "attractor_warm_cream_paper" in clean_report.attractors_matched
-
-    # A page with even 1 drop shadow or 12px border-radius MUST fail the compiled taste profile!
-    regressed_html = clean_html.replace("border-radius: 0px;", "border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);")
-    reg_report = gates.audit_ui_html(regressed_html, taste_profile=reloaded)
-    assert not reg_report.passed
-    reg_rules = {v.rule for v in reg_report.violations}
-    assert "excessive_box_shadow" in reg_rules
-    assert "repel_border_radius_ceiling" in reg_rules
-
-
 # ---------------------------------------------------------------------------
 # 6. Infinite Permanent Thread Engine (35-Turn Mocked E2E)
 # ---------------------------------------------------------------------------
@@ -853,17 +782,11 @@ def test_cli_offline_subcommands(tmp_path: Path, capsys: pytest.CaptureFixture[s
     run_out = json.loads(capsys.readouterr().out)
     assert run_out["mode"] == "dry_run"
     assert run_out["live_api_calls"] == 0
-    assert run_out["est_total_prefix_tokens"] >= 4500
+    assert run_out["est_total_prefix_tokens"] >= 1500
 
     assert cli.main(["chat", "--state-dir", str(tmp_path / "chat"), "--status"]) == 0
     chat_out = json.loads(capsys.readouterr().out)
     assert chat_out["total_turns"] == 0
-
-    clean_html = tmp_path / "clean.html"
-    clean_html.write_text("<html><head><style>body{background:#f7f3ea;font-family:Georgia,serif;}</style></head><body><h1>Ledger</h1></body></html>", encoding="utf-8")
-    assert cli.main(["audit-ui", str(clean_html), "--json"]) == 0
-    ui_out = json.loads(capsys.readouterr().out)
-    assert ui_out["passed"] is True
 
 
 # ---------------------------------------------------------------------------

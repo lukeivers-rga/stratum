@@ -292,7 +292,7 @@ def test_durable_timeline_reasoning_workstream_and_previews_across_reload_and_fo
     ev.thought_text = "Generic reasoning."
     ev.workstream_steps = [{"kind": "tool", "name": "write_file", "target": "secret_phoenix.md", "status": "done", "preview": "PhoenixAlpha99"}]
     ev.previewable_files = ["secret_phoenix.md"]
-    reloaded._rewrite_events_atomic()  # noqa: SLF001
+    reloaded.rewrite_events_atomic()
 
     redacted = reloaded.scrub_forgotten_spans(scrub_terms=["PhoenixAlpha99"], hard_redact=True)
     assert redacted >= 1

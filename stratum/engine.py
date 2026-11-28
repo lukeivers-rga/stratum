@@ -236,17 +236,6 @@ def inject_run_isolation_nonce(
     return system_instruction.rstrip() + marker, nonce
 
 
-def load_api_key(*, keychain_service: str = "GEMINI_API_KEY") -> str:
-    """Load GEMINI_API_KEY from env var, native OS secret store, or 0600 fallback config.
-
-    The secret value is never printed, logged, or embedded in exception messages.
-    """
-    from stratum.secrets import load_api_key as _load_secret_api_key
-
-    return _load_secret_api_key(keychain_service=keychain_service)
-
-
-
 def build_create_kwargs(
     *,
     model: str,
@@ -499,7 +488,12 @@ class GeminiInteractionsClient:
     provider_id = "gemini"
 
     def __init__(self, api_key: str) -> None:
-        from google import genai
+        try:
+            from google import genai
+        except ImportError as exc:
+            raise RuntimeError(
+                'Gemini provider requires the optional `google-genai` SDK. Install with: pip install "stratum-ai[gemini]"'
+            ) from exc
 
         self._client = genai.Client(api_key=api_key)
 

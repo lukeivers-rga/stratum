@@ -2,6 +2,7 @@
 // click-to-inspect thumbnails/metadata, non-hijacking large-paste choice (>= 4000 chars), and `@` autocomplete (P1).
 
 import {
+  LARGE_PASTE_THRESHOLD,
   MEDIA_MAX_TURN_BYTES,
   MEDIA_MAX_TURN_ITEMS,
   SAFE_RASTER_MIMES,
@@ -12,7 +13,29 @@ import {
 } from "./format.js";
 import { apiJson, buildAuthHeaders, clearError, dom, hooks, showError, state, updateWhisperBar } from "./store.js";
 
-export const LARGE_PASTE_THRESHOLD = 4000;
+export { LARGE_PASTE_THRESHOLD };
+
+export async function attachContextNote(payload) {
+  const body = Object.assign(
+    {
+      thread_id: state.activeThreadId || "main",
+      node_id: state.viewTopic || "",
+      ephemeral: Boolean(state.ephemeralMode),
+    },
+    payload || {}
+  );
+  const data = await apiJson("/api/memory/attach", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (data && data.memory) {
+    state.memoryData = data.memory;
+    if (state.folioOpen && state.folioMode === "inspect" && state.folioTab === "memory" && hooks.renderFolioMemory) {
+      hooks.renderFolioMemory();
+    }
+  }
+  return data;
+}
 
 export function estimateTokens(rawText, byteSize) {
   const chars = typeof rawText === "string" && rawText.length > 0 ? rawText.length : Number(byteSize || 0);
@@ -166,19 +189,13 @@ export async function uploadMediaFileObject(file, opts) {
       return;
     }
     const dataB64 = arrayBufferToBase64(buf);
-    const data = await apiJson("/api/memory/attach", {
-      method: "POST",
-      body: JSON.stringify({
-        source_type: "media",
-        filename: safeName,
-        mime_type: check.mimeType,
-        data_b64: dataB64,
-        title: safeName,
-        thread_id: state.activeThreadId || "main",
-        node_id: state.viewTopic || "",
-        pin_to_topic: true,
-        ephemeral: Boolean(state.ephemeralMode),
-      }),
+    const data = await attachContextNote({
+      source_type: "media",
+      filename: safeName,
+      mime_type: check.mimeType,
+      data_b64: dataB64,
+      title: safeName,
+      pin_to_topic: true,
     });
     const note = data && data.note;
     if (note && note.note_id && !state.pendingAttachments.some((x) => x.note_id === note.note_id)) {
@@ -193,12 +210,6 @@ export async function uploadMediaFileObject(file, opts) {
         objectUrl: localObjUrl,
       }));
       renderComposerAttachments();
-    }
-    if (data && data.memory) {
-      state.memoryData = data.memory;
-      if (state.folioOpen && state.folioMode === "inspect" && state.folioTab === "memory" && hooks.renderFolioMemory) {
-        hooks.renderFolioMemory();
-      }
     }
     if (hooks.closeAttachPopover) hooks.closeAttachPopover();
     updateWhisperBar("Attached " + safeName);
@@ -333,17 +344,11 @@ export async function saveAttachmentInspectorEdit(noteId, newTitle, newContent) 
   if (!cleaned) { showError("Attachment content cannot be empty."); return; }
   clearError();
   try {
-    const data = await apiJson("/api/memory/attach", {
-      method: "POST",
-      body: JSON.stringify({
-        source_type: "text",
-        title: String(newTitle || "").trim() || state.pendingAttachments[idx].title || "Note",
-        content: cleaned,
-        thread_id: state.activeThreadId || "main",
-        node_id: state.viewTopic || "",
-        pin_to_topic: true,
-        ephemeral: Boolean(state.ephemeralMode),
-      }),
+    const data = await attachContextNote({
+      source_type: "text",
+      title: String(newTitle || "").trim() || state.pendingAttachments[idx].title || "Note",
+      content: cleaned,
+      pin_to_topic: true,
     });
     const note = data && data.note;
     if (note && note.note_id) {
@@ -412,17 +417,11 @@ export async function resolveLargePasteAction(action) {
     }
     clearError();
     try {
-      const data = await apiJson("/api/memory/attach", {
-        method: "POST",
-        body: JSON.stringify({
-          source_type: "text",
-          title: "Pasted note (" + lp.text.length.toLocaleString() + " chars)",
-          content: lp.text,
-          thread_id: state.activeThreadId || "main",
-          node_id: state.viewTopic || "",
-          pin_to_topic: true,
-          ephemeral: Boolean(state.ephemeralMode),
-        }),
+      const data = await attachContextNote({
+        source_type: "text",
+        title: "Pasted note (" + lp.text.length.toLocaleString() + " chars)",
+        content: lp.text,
+        pin_to_topic: true,
       });
       const note = data && data.note;
       if (note && note.note_id && !state.pendingAttachments.some((x) => x.note_id === note.note_id)) {
@@ -508,16 +507,10 @@ export async function pickAtMentionFile(relPath) {
   closeAtMentionMenu();
   if (!state.ephemeralMode && relPath) {
     try {
-      const data = await apiJson("/api/memory/attach", {
-        method: "POST",
-        body: JSON.stringify({
-          source_type: "file",
-          path: relPath,
-          thread_id: state.activeThreadId || "main",
-          node_id: state.viewTopic || "",
-          pin_to_topic: true,
-          ephemeral: Boolean(state.ephemeralMode),
-        }),
+      const data = await attachContextNote({
+        source_type: "file",
+        path: relPath,
+        pin_to_topic: true,
       });
       const note = data && data.note;
       if (note && note.note_id && !state.pendingAttachments.some((x) => x.note_id === note.note_id)) {

@@ -4,8 +4,7 @@
 export const MCP_APP_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
 
-export const UI_PREVIEW_CSP =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
+export const LARGE_PASTE_THRESHOLD = 4000;
 
 const SECRET_BASENAMES = new Set([
   ".env", "credentials.json", "secrets.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc",

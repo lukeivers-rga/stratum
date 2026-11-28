@@ -20,10 +20,6 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _BUILTIN_REMOTE_HOSTS = frozenset({"api.anthropic.com", "api.openai.com", "openrouter.ai"})
 _MAX_SSE_BYTES = 16 * 1024 * 1024
 _UNSAFE_URL_RE = re.compile(r"[\x00-\x1f\x7f\s\u202a-\u202e\u2066-\u2069\u200b-\u200d\ufeff]")
-_SECRET_LEAK_RE = re.compile(
-    r"(?:AIza[0-9A-Za-z_-]{16,}|sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}"
-    r"|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|Bearer\s+[A-Za-z0-9._+/=-]{10,})"
-)
 
 
 @dataclass(frozen=True)
@@ -263,7 +259,7 @@ def _open_no_redirect(req: urllib.request.Request, *, timeout: float) -> Any:
     return opener.open(req, timeout=timeout)
 
 
-def _iter_sse_events(resp: Any) -> Iterator[tuple[str, str]]:
+def iter_sse_events(resp: Any) -> Iterator[tuple[str, str]]:
     """Incrementally yield SSE frames from a streaming urllib response with a strict size cap."""
     event_name = ""
     data_lines: list[str] = []
@@ -284,6 +280,10 @@ def _iter_sse_events(resp: Any) -> Iterator[tuple[str, str]]:
         if line.startswith("event:"):
             event_name = line[6:].strip()
         elif line.startswith("data:"):
-            data_lines.append(line[5:].lstrip())
+            val = line[5:]
+            data_lines.append(val[1:] if val.startswith(" ") else val)
     if data_lines:
         yield (event_name, "\n".join(data_lines))
+
+
+_iter_sse_events = iter_sse_events

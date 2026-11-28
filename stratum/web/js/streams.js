@@ -328,6 +328,12 @@ export function applySseEvent(run, eventType, data) {
     return;
   }
   if (eventType === "metrics") { if (data.timings && hooks.recordTimingEntry) hooks.recordTimingEntry(data.timings); return; }
+  if (eventType === "budget_warning") {
+    run.phase = "wrapping up (budget)...";
+    updateWhisperBar(data.message || "Approaching spending cap; wrapping up...");
+    hooks.scheduleStreamPatch(run.localKey, { strip: true });
+    return;
+  }
   if (eventType === "thought_delta") {
     run.thoughtText = appendThoughtDelta(run.thoughtText, data.text);
     const prevPhase = String(run.phase || "");

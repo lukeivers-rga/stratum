@@ -282,9 +282,7 @@ class AnthropicMessagesBackend:
     provider_id = "anthropic"
 
     def _validate_base(self, raw_url: str, *, resolve_dns: bool) -> str:
-        mod = sys.modules.get("stratum.providers")
-        fn = getattr(mod, "validate_provider_base_url", validate_provider_base_url) if mod is not None else validate_provider_base_url
-        return fn("anthropic", raw_url, resolve_dns=resolve_dns)
+        return validate_provider_base_url("anthropic", raw_url, resolve_dns=resolve_dns)
 
     def __init__(
         self,
@@ -311,15 +309,21 @@ class AnthropicMessagesBackend:
         thinking_level: str = DEFAULT_THINKING_LEVEL,
         stream: bool = False,
         on_event: EventCallback | None = None,
+        max_output_tokens: int | None = None,
     ) -> LLMCallResponse:
         del thinking_level
         t0 = time.perf_counter()
         safe_base = self._validate_base(self.base_url, resolve_dns=True)
         endpoint = f"{safe_base}/messages" if safe_base.endswith("/v1") else f"{safe_base}/v1/messages"
         clean_steps, _ = sanitize_transcript_for_call(input_steps, target_provider="anthropic")
+        eff_max_tokens = (
+            min(self.max_tokens, int(max_output_tokens))
+            if (max_output_tokens is not None and int(max_output_tokens) > 0)
+            else self.max_tokens
+        )
         payload: dict[str, Any] = {
             "model": model,
-            "max_tokens": self.max_tokens,
+            "max_tokens": eff_max_tokens,
             "messages": _steps_to_anthropic_messages(clean_steps),
             "stream": bool(stream),
         }

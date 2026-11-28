@@ -605,13 +605,13 @@ def test_bac13_merge_taint_envelopes_and_bac14_polarity_guard(tmp_path: Path) ->
     n1.taint_sources = ["read_file:alpha.py"]
     n1.attached_note_ids = ["sn_a1"]
     n1.checkpoints = ["Alpha checkpoint text"]
-    eng._save_topic(n1)
+    eng.save_topic(n1)
 
     n2 = eng._ensure_topic("beta_work", "Beta")
     n2.taint_level = TrustTier.T1_HUMAN_DIRECT
     n2.attached_note_ids = ["sn_b2"]
     n2.checkpoints = ["Beta checkpoint text"]
-    eng._save_topic(n2)
+    eng.save_topic(n2)
 
     merged = combine_topics_to_thread(store, node_ids=["alpha_work", "beta_work"], title="Combined Work")
     child_eng = store.get_engine(merged["thread"]["thread_id"])

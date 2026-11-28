@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from stratum.assets import PROMPTS_DIR as PACKAGE_PROMPTS_DIR
+from stratum.fs_atomic import DEFAULT_USER_CONFIG_DIR, atomic_write_text, resolve_config_dir
 from stratum.prompt_lint import (
     ALLOWED_REGISTERS,
     DEFAULT_PERSONA_SLUG,
@@ -17,7 +18,6 @@ from stratum.prompt_lint import (
     SUBORDINATION_HEADER,
     LintDiagnostic,
     PromptLintReport,
-    _BIDI_AND_INVISIBLE_CHARS,
     _FAST_KERNEL_HEADING_RE,
     _H2_HEADING_RE,
     _PINK_ELEPHANT_PATTERNS,
@@ -25,7 +25,6 @@ from stratum.prompt_lint import (
     _PROMPT_PII_PATTERNS,
     _SECURITY_OVERRIDE_PATTERNS,
     _SLUG_RE,
-    _atomic_write_text,
     _is_within,
     _sha256_text,
     estimate_real_tokens,
@@ -37,20 +36,14 @@ from stratum.prompt_lint import (
 
 logger = logging.getLogger(__name__)
 PACKAGE_REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_USER_CONFIG_DIR = Path.home() / ".config" / "stratum"
 
-
-def default_user_config_dir() -> Path:
-    """Resolve Stratum user config directory dynamically (`STRATUM_CONFIG_DIR` or `~/.config/stratum`)."""
-    env_raw = (os.environ.get("STRATUM_CONFIG_DIR") or "").strip()
-    return Path(env_raw).expanduser().resolve() if env_raw else DEFAULT_USER_CONFIG_DIR.resolve()
 
 @dataclass(frozen=True)
 class LoadedPromptFile:
     """Single resolved prompt document with work/fast split, sha256, and lint report."""
 
     slug: str
-    kind: Literal["core", "reference", "persona"]
+    kind: Literal["core", "persona"]
     source: Literal["default", "override"]
     path: Path
     raw_content: str
@@ -65,17 +58,15 @@ class LoadedPromptFile:
 
 @dataclass(frozen=True)
 class CompiledPromptIdentity:
-    """Compiled Layer 1a (+1b) + Layer 2 prompt identity for either `work` or `fast` tier."""
+    """Compiled Layer 1 (Core Mechanics) + Layer 2 (Persona) prompt identity for `work` or `fast` tier."""
 
     tier: Literal["work", "fast"]
     system_block: str
     core_sha256: str
-    ref_sha256: str
     persona_slug: str
     persona_name: str
     persona_register: str
     persona_body_sha256: str
-    include_reference_manual: bool
     lint_warnings: tuple[str, ...] = ()
 
 
@@ -93,7 +84,7 @@ class PromptStackLoader:
         package_prompts_dir: Path | str | None = None,
         workspace_root: Path | str | None = None,
     ) -> None:
-        self.config_dir = Path(config_dir).expanduser().resolve() if config_dir else default_user_config_dir()
+        self.config_dir = resolve_config_dir(config_dir)
         self.user_prompts_dir = self.config_dir / "prompts"
         self.package_prompts_dir = Path(package_prompts_dir).resolve() if package_prompts_dir else PACKAGE_PROMPTS_DIR.resolve()
         self.workspace_root = Path(workspace_root).resolve() if workspace_root else None
@@ -127,7 +118,7 @@ class PromptStackLoader:
         return resolved.is_file()
 
     def _read_active_config(self, warnings: list[str] | None = None) -> dict[str, Any]:
-        default_cfg = {"persona": DEFAULT_PERSONA_SLUG, "include_reference_manual": True}
+        default_cfg = {"persona": DEFAULT_PERSONA_SLUG}
         if not self._is_safe_override_file(self.active_config_path, warnings=warnings):
             return default_cfg
         try:
@@ -137,10 +128,7 @@ class PromptStackLoader:
             slug = str(raw.get("persona") or DEFAULT_PERSONA_SLUG).strip()
             if not _SLUG_RE.match(slug):
                 slug = DEFAULT_PERSONA_SLUG
-            return {
-                "persona": slug,
-                "include_reference_manual": bool(raw.get("include_reference_manual", True)),
-            }
+            return {"persona": slug}
         except (OSError, json.JSONDecodeError) as exc:
             self._add_warning(warnings, f"Invalid active.json ignored ({exc}); using default persona.")
             return default_cfg
@@ -148,20 +136,16 @@ class PromptStackLoader:
     def active_persona_slug(self, warnings: list[str] | None = None) -> str:
         return str(self._read_active_config(warnings=warnings)["persona"])
 
-    def include_reference_manual(self, warnings: list[str] | None = None) -> bool:
-        return bool(self._read_active_config(warnings=warnings)["include_reference_manual"])
-
     def _parse_loaded_doc(
         self,
         *,
         path: Path,
         slug: str,
-        kind: Literal["core", "reference", "persona"],
+        kind: Literal["core", "persona"],
         source: Literal["default", "override"],
     ) -> LoadedPromptFile:
         raw_bytes = path.read_bytes()
-        lint_kind: Literal["core", "persona"] = "persona" if kind == "persona" else "core"
-        report = lint_prompt_file(raw_bytes, kind=lint_kind)
+        report = lint_prompt_file(raw_bytes, kind=kind)
         raw_text = raw_bytes.decode("utf-8", errors="replace")
         meta, body = parse_frontmatter(raw_text)
         work_body, fast_body = split_fast_kernel(body)
@@ -192,7 +176,7 @@ class PromptStackLoader:
         override_path: Path,
         default_path: Path,
         slug: str,
-        kind: Literal["core", "reference", "persona"],
+        kind: Literal["core", "persona"],
         warnings: list[str] | None = None,
     ) -> LoadedPromptFile:
         use_override = self._is_safe_override_file(override_path, warnings=warnings)
@@ -236,20 +220,6 @@ class PromptStackLoader:
             warnings=warnings,
         )
 
-    def load_reference_manual(self, warnings: list[str] | None = None) -> LoadedPromptFile | None:
-        ov = self.user_prompts_dir / "reference_manual.md"
-        df = self.package_prompts_dir / "reference_manual.md"
-        if not self._is_safe_override_file(ov, warnings=warnings) and not df.is_file():
-            return None
-        return self._load_with_stat_cache(
-            cache_key="reference_manual",
-            override_path=ov,
-            default_path=df,
-            slug="reference_manual",
-            kind="reference",
-            warnings=warnings,
-        )
-
     def list_persona_slugs(self, warnings: list[str] | None = None) -> list[str]:
         slugs: set[str] = set()
         pkg_dir = self.package_prompts_dir / "personas"
@@ -290,14 +260,11 @@ class PromptStackLoader:
         *,
         tier: Literal["work", "fast"] = "work",
         persona_slug: str | None = None,
-        include_reference_manual: bool | None = None,
     ) -> CompiledPromptIdentity:
-        """Compile Layer 1a (+1b) + Layer 2 for `work` or `fast` tier (turn-boundary snapshot)."""
+        """Compile Layer 1 (Core Mechanics) + Layer 2 (Persona) for `work` or `fast` tier."""
         warnings: list[str] = []
         core = self.load_core(warnings=warnings)
         persona = self.load_persona(persona_slug, warnings=warnings)
-        inc_ref = self.include_reference_manual(warnings=warnings) if include_reference_manual is None else bool(include_reference_manual)
-        ref_doc = self.load_reference_manual(warnings=warnings) if (tier == "work" and inc_ref) else None
 
         for doc in (core, persona):
             for w in doc.lint.warnings:
@@ -315,36 +282,30 @@ class PromptStackLoader:
                 tier="fast",
                 system_block=block,
                 core_sha256=_sha256_text(core_fast),
-                ref_sha256="",
                 persona_slug=persona.slug,
                 persona_name=persona.name,
                 persona_register=persona.register,
                 persona_body_sha256=_sha256_text(pers_fast),
-                include_reference_manual=False,
                 lint_warnings=tuple(warnings),
             )
 
-        sections: list[str] = [core.work_body.strip()]
-        ref_sha = ""
-        if ref_doc is not None and ref_doc.work_body.strip():
-            sections.append(ref_doc.work_body.strip())
-            ref_sha = ref_doc.work_sha256
-        sections.append(f"{SUBORDINATION_HEADER}\n\n{persona.work_body.strip()}")
+        sections: list[str] = [
+            core.work_body.strip(),
+            f"{SUBORDINATION_HEADER}\n\n{persona.work_body.strip()}",
+        ]
         block = "\n\n---\n\n".join(sections).replace("\u2014", " - ") + "\n"
         return CompiledPromptIdentity(
             tier="work",
             system_block=block,
             core_sha256=core.work_sha256,
-            ref_sha256=ref_sha,
             persona_slug=persona.slug,
             persona_name=persona.name,
             persona_register=persona.register,
             persona_body_sha256=persona.work_sha256,
-            include_reference_manual=bool(ref_doc is not None),
             lint_warnings=tuple(warnings),
         )
 
-    def select_active(self, *, persona: str | None = None, include_reference_manual: bool | None = None) -> dict[str, Any]:
+    def select_active(self, *, persona: str | None = None, **_ignored: Any) -> dict[str, Any]:
         with self._lock:
             cfg = self._read_active_config()
             if persona is not None:
@@ -352,9 +313,7 @@ class PromptStackLoader:
                 if not _SLUG_RE.match(slug) or slug not in self.list_persona_slugs():
                     raise ValueError(f"Unknown or invalid persona slug: {persona!r}")
                 cfg["persona"] = slug
-            if include_reference_manual is not None:
-                cfg["include_reference_manual"] = bool(include_reference_manual)
-            _atomic_write_text(self.active_config_path, json.dumps(cfg, indent=2) + "\n")
+            atomic_write_text(self.active_config_path, json.dumps(cfg, indent=2) + "\n")
             return cfg
 
     def save_persona(self, slug: str, content: str) -> PromptLintReport:
@@ -373,7 +332,7 @@ class PromptStackLoader:
             )
         target = self.user_prompts_dir / "personas" / f"{clean_slug}.md"
         with self._lock:
-            _atomic_write_text(target, content.rstrip() + "\n")
+            atomic_write_text(target, content.rstrip() + "\n")
             self._stat_cache.pop(f"persona:{clean_slug}", None)
         return report
 
@@ -396,7 +355,7 @@ class PromptStackLoader:
             return report
         target = self.user_prompts_dir / "core_mechanics.md"
         with self._lock:
-            _atomic_write_text(target, content.rstrip() + "\n")
+            atomic_write_text(target, content.rstrip() + "\n")
             self._stat_cache.pop("core_mechanics", None)
         return report
 
@@ -411,10 +370,9 @@ class PromptStackLoader:
         return False
 
     def snapshot_prompts(self, *, include_content: bool = True) -> dict[str, Any]:
-        """Serialize active prompt stack + persona catalog matching the Step 0 API contract."""
+        """Serialize active prompt stack + persona catalog."""
         warnings: list[str] = []
         active_slug = self.active_persona_slug(warnings=warnings)
-        inc_ref = self.include_reference_manual(warnings=warnings)
         core = self.load_core(warnings=warnings)
         personas_out: list[dict[str, Any]] = []
         for slug in self.list_persona_slugs(warnings=warnings):
@@ -450,7 +408,6 @@ class PromptStackLoader:
             core_out["content"] = core.raw_content
         return {
             "active_persona": active_slug,
-            "include_reference_manual": inc_ref,
             "core": core_out,
             "personas": personas_out,
             "lint_warnings": warnings,

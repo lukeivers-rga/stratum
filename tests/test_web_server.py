@@ -24,10 +24,11 @@ from stratum.engine import (
     make_model_output_step,
 )
 from stratum.folding import AgentLoopRunner, DistillResult, PhaseFoldingController
-from stratum.gates import audit_python_tree, audit_ui_html
+from stratum.gates import audit_python_tree
 from stratum.permanent_thread import PermanentThreadEngine
 from stratum.server import HarnessServerState, create_server
 from stratum.tools import WorkspaceTools
+from tests._http_helpers import http_request as _http_request, parse_sse as _parse_sse
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -78,58 +79,6 @@ class _StreamingFakeBackend:
             ttft_ms=6.2,
             status="completed",
         )
-
-
-def _http_request(
-    base_url: str,
-    path: str,
-    *,
-    method: str = "GET",
-    json_body: dict[str, Any] | None = None,
-    session_token: str | None = None,
-    extra_headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, str], bytes]:
-    from stratum.ctl_client import load_session_token_for_url
-
-    parsed = urllib.parse.urlsplit(base_url)
-    conn = http.client.HTTPConnection(parsed.hostname or "127.0.0.1", parsed.port or 80, timeout=5)
-    is_mutating = method.upper() in ("POST", "PUT", "PATCH", "DELETE")
-    body_bytes = json.dumps(json_body).encode("utf-8") if json_body is not None else (b"{}" if is_mutating else None)
-    headers: dict[str, str] = {}
-    if body_bytes is not None:
-        headers["Content-Type"] = "application/json"
-    if is_mutating or (path.startswith("/api/") and not path.startswith(("/api/health", "/api/preview/"))):
-        tok = session_token if session_token is not None else load_session_token_for_url(base_url)
-        if tok:
-            headers["X-Stratum-Session-Token"] = tok
-    if is_mutating:
-        headers["Origin"] = base_url.rstrip("/")
-    if extra_headers:
-        headers.update(extra_headers)
-    try:
-        conn.request(method, path, body=body_bytes, headers=headers)
-        resp = conn.getresponse()
-        return resp.status, dict(resp.getheaders()), resp.read()
-    finally:
-        conn.close()
-
-
-def _parse_sse(raw_bytes: bytes) -> list[tuple[str, dict[str, Any]]]:
-    text = raw_bytes.decode("utf-8")
-    events: list[tuple[str, dict[str, Any]]] = []
-    for block in text.strip().split("\n\n"):
-        if not block.strip():
-            continue
-        ev_name = "message"
-        data_lines: list[str] = []
-        for line in block.splitlines():
-            if line.startswith("event:"):
-                ev_name = line[6:].strip()
-            elif line.startswith("data:"):
-                data_lines.append(line[5:].strip())
-        if data_lines:
-            events.append((ev_name, json.loads("".join(data_lines))))
-    return events
 
 
 @pytest.fixture()
@@ -259,8 +208,8 @@ def test_static_assets_and_health_and_state(live_test_server) -> None:
     assert status == 200
     st = json.loads(body)
     assert st["stack"]["pack_slug"] == "arch_exemplar"
-    assert st["stack"]["est_total_prefix_tokens"] >= 4500
-    assert len(st["packs"]) >= 4
+    assert st["stack"]["est_total_prefix_tokens"] >= 1500
+    assert len(st["packs"]) >= 3
     assert st["budget"]["ledger_path"] == "budget_ledger.json"
 
 
@@ -294,7 +243,7 @@ def test_sse_chat_and_thread_reset(live_test_server) -> None:
     assert status == 200
     st = json.loads(st_raw)
     assert st["metrics"]["total_turns"] == 1
-    assert any(t["topic_id"] == "alpha" for t in st["topics"])
+    assert any(t["node_id"] == "alpha" for t in st["topics"])
     assert len(st["pinned_constraints"]) >= 1
 
     status, _h, reset_raw = _http_request(base_url, "/api/thread/reset", method="POST", json_body={})
@@ -348,23 +297,13 @@ def test_terrain_audit_code_audit_ui_taste_and_demos(live_test_server, tmp_path:
     assert code_rep["violations"] == []
     assert code_rep["import_cycles"] == []
 
-    # Taste compile & UI audit
-    status, _h, raw = _http_request(
-        base_url,
-        "/api/taste",
-        method="POST",
-        json_body={"action": "compile", "feedback": "Ban rounded cards and drop shadows; love #b84a27 rust accent."},
-    )
-    assert status == 200
-    taste_data = json.loads(raw)
-    assert "b84a27" in taste_data["zone_a_block"].lower()
-
-    slop_html = "<style>.card{background:linear-gradient(90deg,#6366f1,#a855f7);border-radius:24px;box-shadow:0 8px 20px #000;}</style><div class='card'>Unlock the future seamlessly</div>"
-    status, _h, raw = _http_request(base_url, "/api/audit-ui", method="POST", json_body={"html": slop_html, "use_taste_profile": True})
-    assert status == 200
-    ui_rep = json.loads(raw)["report"]
-    assert ui_rep["passed"] is False
-    assert len(ui_rep["violations"]) >= 2
+    # Removed taste & UI-audit endpoints return 404 cleanly
+    status, _h, _raw = _http_request(base_url, "/api/taste", method="GET")
+    assert status == 404
+    status, _h, _raw = _http_request(base_url, "/api/taste", method="POST", json_body={"action": "compile", "feedback": "test"})
+    assert status == 404
+    status, _h, _raw = _http_request(base_url, "/api/audit-ui", method="POST", json_body={"html": "<div>x</div>"})
+    assert status == 404
 
 
 def test_self_audits_zero_pii_and_zero_em_dash() -> None:
@@ -375,20 +314,9 @@ def test_self_audits_zero_pii_and_zero_em_dash() -> None:
     assert code_report.violations == []
     assert code_report.import_cycles == []
 
-    # 2. UI HTML/CSS audit on stratum/web/ + Subtract-First Plain-English surface check
+    # 2. Subtract-First Plain-English surface check on stratum/web/
     web_dir = REPO_ROOT / "stratum" / "web"
     index_html = (web_dir / "index.html").read_text(encoding="utf-8")
-    styles_css = (web_dir / "styles.css").read_text(encoding="utf-8")
-    combined_html = index_html.replace("</head>", f"<style>\n{styles_css}\n</style>\n</head>")
-
-    rep_index = audit_ui_html(index_html)
-    assert rep_index.passed is True
-    assert rep_index.violations == []
-
-    rep_combined = audit_ui_html(combined_html)
-    assert rep_combined.passed is True
-    assert rep_combined.ui_gate_score == 100, f"UI violations: {rep_combined.violations}"
-    assert rep_combined.violations == []
 
     # Verify Subtract-First plain-English primary chrome (zero jargon outside Engine Internals)
     primary_chrome = index_html.split("internals-drawer", 1)[0]
@@ -514,7 +442,7 @@ def test_stage2_nonblocking_parallel_approval_rehome_skills_profile_and_refresh(
         assert st_ref == 200 and json.loads(raw_ref)["terrain_snapshot_id"]
 
         st_sk, _h, raw_sk = _http_request(base_url, "/api/skills")
-        assert st_sk == 200 and len(json.loads(raw_sk)["skills"]) >= 4
+        assert st_sk == 200 and len(json.loads(raw_sk)["skills"]) >= 3
 
         st_p1, _h, raw_p1 = _http_request(base_url, "/api/profile", method="POST", json_body={"trait_id": "test_verdict", "scope": "global", "statement": "Lead with verdict and file paths."})
         assert st_p1 == 200

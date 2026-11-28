@@ -288,7 +288,7 @@ def _execute_relay_stage(
         read_ledger={k: dict(v) for k, v in parent.read_ledger.items()},
     )
     eng.nodes[stage_node_id] = stage_node
-    eng._save_topic(stage_node)
+    eng.save_topic(stage_node)
     emit_event(
         on_event, "relay_stage_started",
         run_id=rid, relay_id=relay_id, stage_id=stage_id, role=spec.role, label=spec.label,
@@ -333,7 +333,7 @@ def _execute_relay_stage(
         stage_node=stage_node, parent=parent, ws_tools=ws_tools,
         cur_taint=cur_taint, cur_sources=cur_sources, seed_prompt=seed_prompt, st_text=st_text,
     )
-    eng._save_topic(stage_node)
+    eng.save_topic(stage_node)
 
     st_summary = {
         "stage_id": stage_id, "role": spec.role, "label": spec.label, "stage_node_id": stage_node_id,
@@ -385,26 +385,26 @@ def _finalize_relay_turn(
         hops=tuple(all_hops), tools=tuple(all_tools), tool_ms=round(sum(t.elapsed_ms for t in all_tools), 2),
         total_ms=total_ms, cache_hit_pct=cache_pct, cost_usd=round(total_cost, 6),
     )
-    eng._append_timing(timing)
+    eng.append_timing(timing)
     turn_changes = commit_turn_snapshot_manifest(eng.state_dir, turn_id, relay_snapshots) if relay_snapshots else None
     reply_clean = final_reply or "(Relay completed.)"
     parent.steps.append(make_user_step(message))
     parent.steps.append(make_model_output_step(reply_clean))
     parent.turn_count += 1
     parent.last_active_at = now_iso_utc()
-    eng._save_topic(parent)
+    eng.save_topic(parent)
 
-    eng._append_event(TimelineEvent(
+    eng.append_event(TimelineEvent(
         turn_id=turn_id, timestamp=now_iso_utc(), role="user", topic_id=parent.node_id, node_id=parent.node_id,
         run_id=rid, node_title=parent.title, text=message, est_tokens=estimate_tokens(message),
         execution_tier="work", provenance=int(TrustTier.T1_HUMAN_DIRECT),
     ))
-    eng._append_event(TimelineEvent(
+    eng.append_event(TimelineEvent(
         turn_id=turn_id, timestamp=now_iso_utc(), role="assistant", topic_id=parent.node_id, node_id=parent.node_id,
         run_id=rid, node_title=parent.title, text=reply_clean, est_tokens=estimate_tokens(reply_clean),
         execution_tier="work", relay_summary=relay_summary, turn_changes=turn_changes, provenance=int(TrustTier.T1_HUMAN_DIRECT),
     ))
-    node_summary = eng._compact_node_summary(parent, execution_tier="work")
+    node_summary = eng.compact_node_summary(parent, execution_tier="work")
     emit_event(
         on_event, "done",
         run_id=rid, relay_id=relay_id, thread_id=thread_id, turn_id=turn_id, topic_id=parent.node_id,
@@ -472,13 +472,13 @@ def run_relay_pipeline(
 
     topic_id = eng.route_topic(message, explicit_topic=explicit_topic)
     if not explicit_topic and (topic_id == "general" or eng.nodes[topic_id].status == "running"):
-        topic_id = eng._spawn_fresh_topic(message)
+        topic_id = eng.spawn_fresh_topic(message)
     parent = eng.nodes[topic_id]
     if parent.unresolved_conflicts:
         from stratum.compose import MergeConflictPendingError
         raise MergeConflictPendingError(parent.node_id, list(parent.unresolved_conflicts))
 
-    with eng._state_lock:
+    with eng.state_lock:
         eng.turn_counter += 1
         turn_id = eng.turn_counter
 
@@ -497,7 +497,7 @@ def run_relay_pipeline(
     cur_taint, cur_sources = parent.taint_level, list(parent.taint_sources)
     final_reply, halted_reason = "", "completed"
 
-    node_lock = eng._acquire_node_lock(rid=rid, turn_id=turn_id, topic=parent, on_event=on_event)
+    node_lock = eng.acquire_node_lock(rid=rid, turn_id=turn_id, topic=parent, on_event=on_event)
     parent.status = "running"
     try:
         for idx, spec in enumerate(stage_specs):
@@ -533,4 +533,4 @@ def run_relay_pipeline(
     finally:
         parent.status = "active"
         node_lock.release()
-        eng._save_topic(parent)
+        eng.save_topic(parent)

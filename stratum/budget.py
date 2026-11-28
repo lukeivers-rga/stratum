@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from stratum.fs_atomic import atomic_write_json
+
 EventCallback = Callable[[dict[str, Any]], None]
 
 DEFAULT_MODEL = "gemini-4-neon"
@@ -159,14 +161,18 @@ def emit_event(on_event: EventCallback | None, event_type: str, **payload: Any) 
         on_event({"type": event_type, **payload})
 
 
-def _backend_accepts_on_event(backend: Any) -> bool:
+def _backend_accepts_kwarg(backend: Any, kwarg_name: str) -> bool:
     try:
         sig = inspect.signature(backend.create_interaction)
     except (TypeError, ValueError) as exc:
         raise RuntimeError(f"Could not inspect create_interaction signature: {exc}") from exc
-    if "on_event" in sig.parameters:
+    if kwarg_name in sig.parameters:
         return True
     return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _backend_accepts_on_event(backend: Any) -> bool:
+    return _backend_accepts_kwarg(backend, "on_event")
 
 
 def call_backend_interaction(
@@ -179,8 +185,9 @@ def call_backend_interaction(
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     stream: bool = False,
     on_event: EventCallback | None = None,
+    max_output_tokens: int | None = None,
 ) -> LLMCallResponse:
-    """Invoke `backend.create_interaction` forwarding `on_event` only when supported."""
+    """Invoke `backend.create_interaction` forwarding optional kwargs only when supported."""
     kwargs: dict[str, Any] = {
         "model": model,
         "system_instruction": system_instruction,
@@ -189,8 +196,10 @@ def call_backend_interaction(
         "thinking_level": thinking_level,
         "stream": stream,
     }
-    if on_event is not None and _backend_accepts_on_event(backend):
+    if on_event is not None and _backend_accepts_kwarg(backend, "on_event"):
         kwargs["on_event"] = on_event
+    if max_output_tokens is not None and _backend_accepts_kwarg(backend, "max_output_tokens"):
+        kwargs["max_output_tokens"] = int(max_output_tokens)
     return backend.create_interaction(**kwargs)
 
 
@@ -273,10 +282,7 @@ class BudgetLedger:
         return raw
 
     def _write_unlocked(self, data: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)
+        atomic_write_json(self.path, data)
 
     def _with_lock(self, fn: Any) -> Any:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -569,6 +575,47 @@ class BudgetedBackend:
         # Use conservative floor for pre-flight check so huge payloads cannot slip past cap.
         return (est_input_tokens * rates["input_cached"]) / 1_000_000.0
 
+    def budget_utilization(self) -> tuple[float, float, float]:
+        """Return `(max_ratio, spent_usd, cap_usd)` across active run and global USD caps."""
+        st = self.ledger.status()
+        g_spent = float(st.get("total_spent_usd", 0.0))
+        g_cap = float(st.get("global_cap_usd", self.ledger.global_cap_usd))
+        r_spent = float((st.get("run_totals") or {}).get(self.run_id, 0.0))
+        r_cap = float(self.run_max_usd)
+        g_ratio = (g_spent / g_cap) if g_cap > 0.0 else 0.0
+        r_ratio = (r_spent / r_cap) if r_cap > 0.0 else 0.0
+        if r_ratio >= g_ratio:
+            return r_ratio, r_spent, r_cap
+        return g_ratio, g_spent, g_cap
+
+    def _compute_clamped_max_output_tokens(
+        self,
+        *,
+        model: str,
+        thinking_level: str,
+        res_info: dict[str, Any],
+        requested_max_output_tokens: int | None,
+    ) -> int | None:
+        """Clamp per-call `max_output_tokens` to remaining USD headroom so 1 decode cannot overshoot cap."""
+        rates = _lookup_model_pricing(model, provider=self.provider)
+        rate_out = float(rates.get("output_and_thought", 0.0))
+        if rate_out <= 0.0:
+            return requested_max_output_tokens
+        rem_usd = min(
+            float(res_info.get("remaining_global_usd", 0.0)),
+            float(res_info.get("remaining_run_usd", 0.0)),
+        )
+        affordable = max(512, int((max(0.0, rem_usd) / rate_out) * 1_000_000))
+        if requested_max_output_tokens is not None and int(requested_max_output_tokens) > 0:
+            baseline = int(requested_max_output_tokens)
+        elif str(thinking_level or "").strip().lower() in ("high", "xhigh"):
+            baseline = 262144
+        else:
+            baseline = 65536
+        if affordable < baseline:
+            return affordable
+        return requested_max_output_tokens
+
     def create_interaction(
         self,
         *,
@@ -579,6 +626,7 @@ class BudgetedBackend:
         thinking_level: str = DEFAULT_THINKING_LEVEL,
         stream: bool = False,
         on_event: EventCallback | None = None,
+        max_output_tokens: int | None = None,
     ) -> LLMCallResponse:
         est_floor = self._estimate_minimum_input_cost(
             model=model,
@@ -590,6 +638,12 @@ class BudgetedBackend:
             run_id=self.run_id,
             run_max_usd=self.run_max_usd,
             reserve_usd=est_floor,
+        )
+        clamped_max_out = self._compute_clamped_max_output_tokens(
+            model=model,
+            thinking_level=thinking_level,
+            res_info=res_info,
+            requested_max_output_tokens=max_output_tokens,
         )
         res_id = str(res_info["reservation_id"])
         settled = False
@@ -603,6 +657,7 @@ class BudgetedBackend:
                 thinking_level=thinking_level,
                 stream=stream,
                 on_event=on_event,
+                max_output_tokens=clamped_max_out,
             )
             cost = calculate_cost_usd(resp.usage, model=model, provider=self.provider)
             self.ledger.settle_reservation(

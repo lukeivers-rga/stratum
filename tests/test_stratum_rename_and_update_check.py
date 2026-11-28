@@ -26,56 +26,49 @@ from stratum.update_check import (
 from stratum.workspaces import is_hard_blocked_path
 
 
-def test_stratum_version_and_keychain_legacy_migration(
+def test_stratum_version_and_keychain_stratum_only(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert stratum.__version__ == "1.0.0"
     assert secrets_mod.DEFAULT_ACCOUNT_NAME == "stratum"
-    assert secrets_mod.LEGACY_ACCOUNT_NAME == "stack-harness"
+    assert not hasattr(secrets_mod, "LEGACY_ACCOUNT_NAME")
+    assert not hasattr(secrets_mod, "LEGACY_USER_CONFIG_DIR")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("STRATUM_CONFIG_DIR", raising=False)
 
-    # 1. macOS Keychain checks -a stratum first, then falls back read-only to -a stack-harness
+    # 1. macOS Keychain checks ONLY -a stratum (zero legacy stack-harness fallback)
     seen_cmds: list[list[str]] = []
 
     def _fake_mac_cmd(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
         seen_cmds.append(list(argv))
-        if "-a" in argv and "stack-harness" in argv:
-            return subprocess.CompletedProcess(argv, 0, stdout="dummy-legacy-keychain-001\n", stderr="")
+        if "-a" in argv and "stratum" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="dummy-stratum-keychain-001\n", stderr="")
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr="not found")
 
     monkeypatch.setattr(secrets_mod.sys, "platform", "darwin")
     monkeypatch.setattr(secrets_mod, "_run_secret_cmd", _fake_mac_cmd)
     val, src = secrets_mod.load_api_key_with_source(config_dir=tmp_path / "empty_cfg")
-    assert val == "dummy-legacy-keychain-001" and src == "keychain"
+    assert val == "dummy-stratum-keychain-001" and src == "keychain"
+    assert len(seen_cmds) == 1
     assert seen_cmds[0][:5] == ["security", "find-generic-password", "-a", "stratum", "-s"]
-    assert seen_cmds[1][:5] == ["security", "find-generic-password", "-a", "stack-harness", "-s"]
 
-    # 2. Legacy ~/.config/stack-harness fallback triggers ONLY when no explicit config_dir & no STRATUM_CONFIG_DIR
+    # 2. Local config fallback reads strictly from ~/.config/stratum (or explicit config_dir)
     new_cfg = tmp_path / "home_cfg_stratum"
-    old_cfg = tmp_path / "home_cfg_legacy"
-    old_cfg.mkdir()
-    (old_cfg / "secrets.json").write_text(json.dumps({"GEMINI_API_KEY": "dummy-legacy-file-002"}), encoding="utf-8")
-    monkeypatch.setattr(secrets_mod, "DEFAULT_USER_CONFIG_DIR", new_cfg)
-    monkeypatch.setattr(secrets_mod, "LEGACY_USER_CONFIG_DIR", old_cfg)
     monkeypatch.setattr(secrets_mod, "_read_macos_keychain", lambda *_a, **_k: None)
 
-    # Explicit config_dir stays 100% isolated (does NOT read legacy home dir)
     isolated = tmp_path / "isolated_cfg"
     isolated.mkdir()
     with pytest.raises(RuntimeError, match="not found"):
         secrets_mod.load_api_key_with_source(config_dir=isolated)
 
-    # Default (no explicit config_dir, no STRATUM_CONFIG_DIR) migrates smoothly from legacy dir
-    val2, src2 = secrets_mod.load_api_key_with_source()
-    assert val2 == "dummy-legacy-file-002" and src2 == "file"
-
-    # Writes always target Stratum dir (never legacy)
+    # Writes always target Stratum dir (0o600 atomic JSON)
     monkeypatch.setattr(secrets_mod, "_write_macos_keychain", lambda *_a, **_k: False)
     written_src = secrets_mod.store_api_key("dummy-new-stratum-003", config_dir=new_cfg)
     assert written_src == "file"
     assert (new_cfg / "secrets.json").is_file()
+    loaded_val, loaded_src = secrets_mod.load_api_key_with_source(config_dir=new_cfg)
+    assert loaded_val == "dummy-new-stratum-003" and loaded_src == "file"
 
 
 def test_dual_hard_blocks_protect_both_stratum_and_legacy_stack_harness(
@@ -231,7 +224,7 @@ def test_cold_adversary_regressions_rename_update_cache_linux_delete_and_dynamic
         assert uc_mod._safe_cache_path(sym_cfg, create_dir=True) is None
         assert stat.S_IMODE(real_target.stat().st_mode) == 0o755
 
-    # 3. Linux Secret Service delete clears BOTH stratum and legacy stack-harness accounts
+    # 3. Linux Secret Service delete clears stratum account cleanly
     cleared: list[list[str]] = []
 
     def _fake_linux_cmd(argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
@@ -242,8 +235,7 @@ def test_cold_adversary_regressions_rename_update_cache_linux_delete_and_dynamic
     monkeypatch.setattr(secrets_mod.shutil, "which", lambda name: "/usr/bin/secret-tool" if name == "secret-tool" else None)
     monkeypatch.setattr(secrets_mod, "_run_secret_cmd", _fake_linux_cmd)
     assert secrets_mod.delete_api_key(config_dir=tmp_path / "linux_cfg") is True
-    assert ["secret-tool", "clear", "service", "GEMINI_API_KEY", "account", "stratum"] in cleared
-    assert ["secret-tool", "clear", "service", "GEMINI_API_KEY", "account", "stack-harness"] in cleared
+    assert cleared == [["secret-tool", "clear", "service", "GEMINI_API_KEY", "account", "stratum"]]
 
     # 4. HarnessServerState with explicit state_dir & config_dir=None (persist_user_cfg=False) does NOT launch PyPI fetch
     monkeypatch.delenv("STRATUM_CONFIG_DIR", raising=False)

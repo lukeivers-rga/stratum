@@ -431,16 +431,11 @@ def attach_pasted_text(
     if len(clean_body.encode("utf-8")) > _MAX_FILE_BYTES:
         raise ValueError("Pasted document exceeds 4 MB size limit.")
     clean_title = scrub_memory_text(title or "Pasted note")[:120] or "Pasted note"
+    from stratum.fs_atomic import atomic_write_text
+
     nid = f"sn_{uuid.uuid4().hex[:12]}"
-    store.artifacts_dir.mkdir(parents=True, exist_ok=True)
     art_path = store.artifacts_dir / f"{nid}.txt"
-    tmp = art_path.with_name(f".{art_path.name}.{os.getpid()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, clean_body.encode("utf-8"))
-    finally:
-        os.close(fd)
-    os.replace(tmp, art_path)
+    atomic_write_text(art_path, clean_body, mode=0o600)
     note, entities, deadlines = compile_deterministic_stack_note(
         source_uri=f"artifact:{nid}", text=clean_body, title=clean_title,
         provenance=int(TrustTier.T1_HUMAN_DIRECT), scope=scope, doc_type="spec", note_id=nid,
@@ -500,16 +495,11 @@ def attach_url(store: MemoryStore, *, url: str, title: str = "", scope: str = "g
     plain = html.unescape(_HTML_TAG_RE.sub(" ", _HTML_SCRIPT_RE.sub(" ", decoded)))
     plain = re.sub(r"[ \t]+", " ", plain)
     plain = re.sub(r"\n{3,}", "\n\n", plain).strip()
+    from stratum.fs_atomic import atomic_write_text
+
     nid = f"sn_{uuid.uuid4().hex[:12]}"
-    store.web_captures_dir.mkdir(parents=True, exist_ok=True)
     cap_path = store.web_captures_dir / f"{nid}.txt"
-    tmp = cap_path.with_name(f".{cap_path.name}.{os.getpid()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, plain.encode("utf-8"))
-    finally:
-        os.close(fd)
-    os.replace(tmp, cap_path)
+    atomic_write_text(cap_path, plain, mode=0o600)
     note, entities, _deadlines = compile_deterministic_stack_note(
         source_uri=safe_url, text=plain, title=title or safe_url[:60],
         provenance=int(TrustTier.T3_EXTERNAL_UNTRUSTED), scope=scope, doc_type="web_capture", note_id=nid,

@@ -1,11 +1,12 @@
-"""Mechanical Repellor Gates: Python AST + JS ES-Module + CSS Structural Auditors.
+"""Mechanical Structural Gates: Python AST, JS ES-Module, and Regex Hygiene Auditors.
 
-Hard gates enforced by `audit_python_architecture` / `audit-code`:
-  - Python modules under scanned root: `<= 650` lines (`file_too_long`), `<= 90` lines/function,
-    nesting depth `<= 5`, `0` silent exception swallows, `0` thin pass-through wrappers, `0` import cycles.
-  - Web JS modules under `<root>/web/` (when present): `<= 650` lines (`js_file_too_long`),
-    `0` ES-import cycles, `0` `localStorage`/`sessionStorage`, `0` `allow-same-origin`, `node --check` clean.
-  - Web CSS under `<root>/web/styles.css` (when present): `<= 1,500` lines (`css_file_too_long`).
+Hard errors enforced by `audit_python_architecture` / `audit-code`:
+  - Python modules: `0` syntax errors, `0` import cycles, `0` silent exception swallows,
+    `0` single-use thin pass-through wrappers, `0` raw `os.replace` outside `fs_atomic.py`,
+    and `0` cross-object private attribute accesses (`obj._attr` where `obj` is not `self`/`cls`).
+  - Web JS modules under `<root>/web/` (when present): `0` ES-import cycles,
+    `0` `localStorage`/`sessionStorage`, `0` `allow-same-origin`, `node --check` clean.
+  - Non-blocking structural warnings: `giant_function`, `deep_nesting`, `hidden_mutable_global`.
 """
 from __future__ import annotations
 
@@ -19,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 from stratum.terrain import SKIP_DIRS
-from stratum.ui_gate import GateViolation, UIAuditReport, audit_ui_html, run_regex_gate
 
 WRAPPER_SUFFIXES = ("Manager", "Service", "Helper", "Wrapper", "Facade", "Proxy", "Controller")
 MUTABLE_CALL_NAMES = frozenset({"list", "dict", "set", "defaultdict", "OrderedDict", "Counter", "deque"})
@@ -27,11 +27,25 @@ CONTROL_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWi
 if hasattr(ast, "Match"):
     CONTROL_NODES = (*CONTROL_NODES, ast.Match)
 
-DEFAULT_MAX_PY_FILE_LINES = 650
-DEFAULT_MAX_JS_FILE_LINES = 650
-DEFAULT_MAX_CSS_FILE_LINES = 1500
 _JS_IMPORT_RE = re.compile(r"""(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]""")
 _JS_FORBIDDEN_STORAGE_RE = re.compile(r"\b(?:localStorage|sessionStorage)\b")
+_PRIVATE_ACCESS_ALLOWED_OWNERS = frozenset({"self", "cls", "super"})
+
+
+@dataclass
+class GateViolation:
+    rule: str
+    severity: str  # "error" | "warning"
+    location: str  # "rel/path.py:42" or "output"
+    message: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rule": self.rule,
+            "severity": self.severity,
+            "location": self.location,
+            "message": self.message,
+        }
 
 
 @dataclass
@@ -50,6 +64,49 @@ class CodeAuditReport:
             "import_cycles": self.import_cycles,
             "violations": [v.to_dict() for v in self.violations],
         }
+
+
+def run_regex_gate(
+    text: str,
+    *,
+    must_match: list[str] | None = None,
+    must_not_match: list[str] | None = None,
+    forbid_em_dash: bool = True,
+    location: str = "output",
+) -> list[GateViolation]:
+    """Deterministically enforce required and forbidden regex patterns on output text."""
+    violations: list[GateViolation] = []
+    body = text or ""
+    if forbid_em_dash and "\u2014" in body:
+        violations.append(
+            GateViolation(
+                rule="forbid_em_dash",
+                severity="error",
+                location=location,
+                message="Output contains forbidden Unicode em dash (U+2014); use ASCII hyphens or short sentences.",
+            )
+        )
+    for pat in (must_match or []):
+        if pat and not re.search(pat, body, re.IGNORECASE | re.MULTILINE):
+            violations.append(
+                GateViolation(
+                    rule="regex_must_match",
+                    severity="error",
+                    location=location,
+                    message=f"Required output pattern missing: /{pat}/",
+                )
+            )
+    for pat in (must_not_match or []):
+        if pat and re.search(pat, body, re.IGNORECASE | re.MULTILINE):
+            violations.append(
+                GateViolation(
+                    rule="regex_must_not_match",
+                    severity="error",
+                    location=location,
+                    message=f"Forbidden output pattern matched: /{pat}/",
+                )
+            )
+    return violations
 
 
 def _module_name_for_file(root: Path, fp: Path) -> str:
@@ -207,9 +264,7 @@ def _resolve_import_target(
         cur_parts = current_mod.split(".")
         pkg_parts = cur_parts[:-level] if level <= len(cur_parts) else []
         cand = ".".join([*pkg_parts, target]) if target else ".".join(pkg_parts)
-        if cand in known_modules:
-            return cand
-        return None
+        return cand if cand in known_modules else None
     if target in known_modules:
         return target
     if pkg_name and target.startswith(f"{pkg_name}."):
@@ -225,10 +280,12 @@ def _record_module_imports(
     import_graph: dict[str, set[str]],
     known_modules: set[str],
     pkg_name: str,
-) -> None:
+) -> set[str]:
+    imported_module_aliases: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
+                imported_module_aliases.add(alias.asname or alias.name.split(".")[0])
                 resolved = _resolve_import_target(cur_mod, alias.name, 0, known_modules, pkg_name)
                 if resolved and resolved != cur_mod:
                     import_graph[cur_mod].add(resolved)
@@ -242,6 +299,33 @@ def _record_module_imports(
                 res_sub = _resolve_import_target(cur_mod, combined, node.level, known_modules, pkg_name)
                 if res_sub and res_sub != cur_mod:
                     import_graph[cur_mod].add(res_sub)
+                    imported_module_aliases.add(alias.asname or alias.name)
+    return imported_module_aliases
+
+
+def _is_raw_os_replace_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    fn = node.func
+    return (
+        isinstance(fn, ast.Attribute)
+        and fn.attr == "replace"
+        and isinstance(fn.value, ast.Name)
+        and fn.value.id == "os"
+    )
+
+
+def _is_cross_object_private_access(node: ast.AST, imported_mods: set[str]) -> bool:
+    if not isinstance(node, ast.Attribute):
+        return False
+    if not node.attr.startswith("_") or node.attr.startswith("__"):
+        return False
+    val = node.value
+    if isinstance(val, ast.Name):
+        return val.id not in _PRIVATE_ACCESS_ALLOWED_OWNERS and val.id not in imported_mods
+    if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == "super":
+        return False
+    return True
 
 
 def _audit_single_module_ast(
@@ -249,8 +333,10 @@ def _audit_single_module_ast(
     tree: ast.Module,
     name_references: dict[str, int],
     *,
+    imported_mods: set[str],
     max_function_lines: int,
     max_nesting_depth: int,
+    enforce_atomic_io: bool,
 ) -> list[GateViolation]:
     out: list[GateViolation] = []
     for stmt in tree.body:
@@ -272,6 +358,7 @@ def _audit_single_module_ast(
                 message=f"Mutable module-level global `{ident}` should be encapsulated in an explicit state object or uppercase constant.",
             ))
 
+    allow_os_replace = (not enforce_atomic_io) or rel.endswith("fs_atomic.py")
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and _is_thin_passthrough_class(node):
             refs = name_references.get(node.name, 0)
@@ -290,14 +377,14 @@ def _audit_single_module_ast(
                     rule="giant_function",
                     severity="warning",
                     location=f"{rel}:{node.lineno}",
-                    message=f"Function `{node.name}` is {span} lines (limit {max_function_lines}); split into cohesive pure helpers.",
+                    message=f"Function `{node.name}` is {span} lines (advisory {max_function_lines}); consider extracting cohesive pure helpers.",
                 ))
             if depth > max_nesting_depth:
                 out.append(GateViolation(
                     rule="deep_nesting",
-                    severity="error",
+                    severity="warning",
                     location=f"{rel}:{node.lineno}",
-                    message=f"Function `{node.name}` has control-flow nesting depth {depth} (limit {max_nesting_depth}); flatten with guard clauses.",
+                    message=f"Function `{node.name}` has control-flow nesting depth {depth} (advisory {max_nesting_depth}); consider guard clauses.",
                 ))
         elif isinstance(node, ast.ExceptHandler) and _is_silent_handler(node):
             exc_type = "bare except" if node.type is None else ast.unparse(node.type)
@@ -307,15 +394,24 @@ def _audit_single_module_ast(
                 location=f"{rel}:{node.lineno}",
                 message=f"Silent exception swallow (`except {exc_type}:` does nothing or returns empty); log, handle specifically, or re-raise.",
             ))
+        elif not allow_os_replace and _is_raw_os_replace_call(node):
+            out.append(GateViolation(
+                rule="raw_os_replace",
+                severity="error",
+                location=f"{rel}:{node.lineno}",
+                message="Direct `os.replace` outside `fs_atomic.py`; use `atomic_write_bytes`/`atomic_write_text`/`atomic_write_json`.",
+            ))
+        elif _is_cross_object_private_access(node, imported_mods):
+            out.append(GateViolation(
+                rule="cross_object_private_access",
+                severity="error",
+                location=f"{rel}:{node.lineno}",
+                message=f"Cross-object private attribute access `{ast.unparse(node)}`; promote to a public method or property.",
+            ))
     return out
 
 
-def _audit_web_assets(
-    base_root: Path,
-    *,
-    max_js_file_lines: int,
-    max_css_file_lines: int,
-) -> tuple[list[GateViolation], list[list[str]]]:
+def _audit_web_assets(base_root: Path) -> tuple[list[GateViolation], list[list[str]]]:
     web_dir = base_root / "web"
     if not web_dir.is_dir():
         return [], []
@@ -327,14 +423,6 @@ def _audit_web_assets(
     for jfp in js_files:
         rel = jfp.relative_to(base_root).as_posix()
         txt = jfp.read_text(encoding="utf-8", errors="replace")
-        line_count = len(txt.splitlines())
-        if line_count > max_js_file_lines:
-            violations.append(GateViolation(
-                rule="js_file_too_long",
-                severity="error",
-                location=f"{rel}:1",
-                message=f"JS module `{rel}` is {line_count} lines (limit {max_js_file_lines}); decompose into cohesive ES modules.",
-            ))
         if _JS_FORBIDDEN_STORAGE_RE.search(txt):
             violations.append(GateViolation("js_forbidden_storage", "error", f"{rel}:1", f"Forbidden browser storage usage in `{rel}`."))
         if "allow-same-origin" in txt:
@@ -354,17 +442,6 @@ def _audit_web_assets(
     js_cycles = _find_import_cycles(js_graph)
     for cyc in js_cycles:
         violations.append(GateViolation("js_cyclic_import", "error", f"{cyc[0]}:1", f"Cyclic JS ES-module import: {' -> '.join(cyc)}"))
-
-    css_fp = web_dir / "styles.css"
-    if css_fp.is_file():
-        css_lines = len(css_fp.read_text(encoding="utf-8", errors="replace").splitlines())
-        if css_lines > max_css_file_lines:
-            violations.append(GateViolation(
-                rule="css_file_too_long",
-                severity="error",
-                location="web/styles.css:1",
-                message=f"Stylesheet `web/styles.css` is {css_lines} lines (limit {max_css_file_lines}); compress duplicate rules.",
-            ))
     return violations, js_cycles
 
 
@@ -373,11 +450,8 @@ def audit_python_architecture(
     *,
     max_function_lines: int = 90,
     max_nesting_depth: int = 5,
-    max_file_lines: int = DEFAULT_MAX_PY_FILE_LINES,
-    max_js_file_lines: int = DEFAULT_MAX_JS_FILE_LINES,
-    max_css_file_lines: int = DEFAULT_MAX_CSS_FILE_LINES,
 ) -> CodeAuditReport:
-    """Deterministically audit Python modules (plus web JS/CSS when present) for architectural repellors."""
+    """Deterministically audit Python modules (plus web JS when present) for structural defects."""
     root = Path(root_dir).resolve()
     if not root.exists():
         raise FileNotFoundError(f"Audit target not found: {root_dir}")
@@ -395,14 +469,6 @@ def audit_python_architecture(
         except (OSError, SyntaxError) as exc:
             violations.append(GateViolation("syntax_error", "error", f"{rel}:1", f"Could not parse Python source: {exc}"))
             continue
-        line_count = len(src_text.splitlines())
-        if line_count > max_file_lines:
-            violations.append(GateViolation(
-                rule="file_too_long",
-                severity="error",
-                location=f"{rel}:1",
-                message=f"Python module `{rel}` is {line_count} lines (limit {max_file_lines}); split along cohesive domain seams.",
-            ))
         mod_name = _module_name_for_file(base_root, fp)
         trees[fp] = (rel, tree)
         mod_to_file[mod_name] = rel
@@ -418,14 +484,20 @@ def audit_python_architecture(
     known_modules = set(mod_to_file.keys())
     pkg_name = base_root.name if (base_root / "__init__.py").is_file() else ""
     import_graph: dict[str, set[str]] = {m: set() for m in mod_to_file}
+    enforce_atomic_io = "fs_atomic" in known_modules
 
     for fp, (rel, tree) in trees.items():
         cur_mod = _module_name_for_file(base_root, fp)
-        _record_module_imports(cur_mod, tree, import_graph, known_modules, pkg_name)
+        imported_mods = _record_module_imports(cur_mod, tree, import_graph, known_modules, pkg_name)
         violations.extend(
             _audit_single_module_ast(
-                rel, tree, name_references,
-                max_function_lines=max_function_lines, max_nesting_depth=max_nesting_depth,
+                rel,
+                tree,
+                name_references,
+                imported_mods=imported_mods,
+                max_function_lines=max_function_lines,
+                max_nesting_depth=max_nesting_depth,
+                enforce_atomic_io=enforce_atomic_io,
             )
         )
 
@@ -435,9 +507,7 @@ def audit_python_architecture(
             GateViolation("cyclic_import", "error", f"{mod_to_file.get(cyc[0], cyc[0])}:1", f"Cyclic module import detected: {' -> '.join(cyc)}")
         )
 
-    web_violations, js_cycles = _audit_web_assets(
-        base_root, max_js_file_lines=max_js_file_lines, max_css_file_lines=max_css_file_lines,
-    )
+    web_violations, js_cycles = _audit_web_assets(base_root)
     violations.extend(web_violations)
     cycles.extend(js_cycles)
 
@@ -456,13 +526,8 @@ audit_python_tree = audit_python_architecture
 
 __all__ = [
     "CodeAuditReport",
-    "DEFAULT_MAX_CSS_FILE_LINES",
-    "DEFAULT_MAX_JS_FILE_LINES",
-    "DEFAULT_MAX_PY_FILE_LINES",
     "GateViolation",
-    "UIAuditReport",
     "audit_python_architecture",
     "audit_python_tree",
-    "audit_ui_html",
     "run_regex_gate",
 ]

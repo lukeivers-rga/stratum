@@ -367,30 +367,15 @@ class WorkspaceRegistry:
     def _save(self) -> None:
         if not self.persist:
             return
+        from stratum.fs_atomic import atomic_write_json
+
         with _WORKSPACES_LOCK:
             target = self._safe_registry_path(create_dir=True)
             if target is None:
                 return
             ordered = sorted(self._records.values(), key=lambda r: r.last_opened, reverse=True)[:MAX_RECENT_WORKSPACES]
             payload = {"version": 1, "workspaces": [r.to_storage_dict() for r in ordered]}
-            tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-            raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
-            try:
-                fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                try:
-                    os.write(fd, raw)
-                finally:
-                    os.close(fd)
-                if os.name == "posix":
-                    os.chmod(tmp, 0o600)
-                os.replace(tmp, target)
-            except BaseException:
-                if tmp.exists():
-                    try:
-                        tmp.unlink()
-                    except OSError as exc:
-                        logger.debug("Failed removing temp workspaces file: %s", exc)
-                raise
+            atomic_write_json(target, payload, mode=0o600)
 
     def validate_workspace_path(self, raw_path: Path | str, *, must_exist: bool = True) -> Path:
         """Resolve and validate a workspace directory against Permanent Hard-Blocks."""

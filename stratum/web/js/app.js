@@ -157,6 +157,17 @@ function applyServerStateObject(st) {
     if (dom.promptInput && !dom.promptInput.value) composer.restoreDraftForThread(state.activeThreadId);
   }
   if (Array.isArray(st.active_runs)) observer.reconcileActiveRuns(st.active_runs);
+  if (Array.isArray(st.timeline) && st.timeline.length) {
+    const curTid = state.activeThreadId || "main";
+    const activeTurnIds = new Set(Array.from(state.activeStreams.values()).map((r) => r && r.turnId).filter(Boolean));
+    st.timeline.forEach((ev) => {
+      if (!ev || ev.role !== "assistant" || !ev.turn_id || activeTurnIds.has(ev.turn_id)) return;
+      const k = curTid + ":turn-" + ev.turn_id;
+      if (ev.thought_text) state.lastThoughts.delete(k);
+      if (Array.isArray(ev.workstream_steps) && ev.workstream_steps.length) state.lastWorkstreams.delete(k);
+      if (Array.isArray(ev.previewable_files) && ev.previewable_files.length) state.lastPreviews.delete(k);
+    });
+  }
   prefs.syncScopeSuggestions(st.scopes);
   if (Array.isArray(st.pending_approvals)) {
     dispatchApproval({
@@ -222,6 +233,7 @@ Object.assign(hooks, {
   setSteerTarget: timeline.setSteerTarget, syncJumpTailButton: timeline.syncJumpTailButton,
   renderFolioMemory: memory.renderFolioMemory, loadMemory: memory.loadMemory,
   fetchMemoryHistory: memory.fetchMemoryHistory, renderComposerAttachments: attachments.renderComposerAttachments,
+  attachContextNote: attachments.attachContextNote,
   closeAttachPopover: memory.closeAttachPopover, uploadMediaFileObject: attachments.uploadMediaFileObject,
   clearPendingAttachments: attachments.clearPendingAttachments, removePendingAttachment: attachments.removePendingAttachment, revokeAttachmentList: attachments.revokeAttachmentList,
   hydrateAttachmentFromNote: attachments.hydrateAttachmentFromNote,
@@ -323,10 +335,8 @@ const CLICK_ACTIONS = [
   ["prefStatus", async (t) => { const id = t.dataset.prefId; const st = t.dataset.prefStatus; const tr = ((state.serverState && state.serverState.profile && state.serverState.profile.traits) || []).find((x) => x.trait_id === id); const prev = tr && tr.status; if (tr) { tr.status = st; prefs.renderFolioPreferences(); } try { const d = await apiJson("/api/profile", { method: "PATCH", body: JSON.stringify({ trait_id: id, status: st }) }); if (d.profile && state.serverState) { state.serverState.profile = d.profile; prefs.renderFolioPreferences(); } } catch (e) { if (tr && prev) { tr.status = prev; prefs.renderFolioPreferences(); } showError("Could not update preference: " + e.message); } }],
   ["prefDelete", async (t) => { const id = t.dataset.prefDelete; const prev = (state.serverState && state.serverState.profile && state.serverState.profile.traits) ? state.serverState.profile.traits.slice() : []; if (state.serverState && state.serverState.profile) { state.serverState.profile.traits = prev.filter((x) => x.trait_id !== id); prefs.renderFolioPreferences(); } try { const d = await apiJson("/api/profile?trait_id=" + encodeURIComponent(id), { method: "DELETE" }); if (d.profile && state.serverState) { state.serverState.profile = d.profile; prefs.renderFolioPreferences(); } } catch (e) { if (state.serverState && state.serverState.profile) { state.serverState.profile.traits = prev; prefs.renderFolioPreferences(); } showError("Could not delete preference: " + e.message); } }],
   ["revokePerm", async (t) => { const pat = t.dataset.revokePerm; const prev = state.serverState ? (state.serverState.permissions || []).slice() : []; if (state.serverState) { state.serverState.permissions = prev.filter((p) => p !== pat); tools.renderFolioTools(); } try { await apiJson("/api/permissions", { method: "POST", body: JSON.stringify({ action: "revoke", pattern: pat }) }); } catch (e) { if (state.serverState) { state.serverState.permissions = prev; tools.renderFolioTools(); } showError("Could not revoke permission: " + e.message); } }],
-  ["starterAction", (t) => { const a = t.dataset.starterAction; if (a === "audit-code") tools.runAuditCode("stratum"); else if (a === "terrain") tools.runTerrain("."); else if (a === "taste") openFolio("tools"); }],
+  ["starterAction", (t) => { const a = t.dataset.starterAction; if (a === "audit-code") tools.runAuditCode("stratum"); else if (a === "terrain") tools.runTerrain("."); else if (a === "tools") openFolio("tools"); }],
   ["starterPrompt", (t) => composer.setComposerDraft(t.dataset.starterPrompt, { focus: true })],
-  ["removeRepellor", (t) => tools.postTasteAction({ action: "remove_repellor", rule_id: t.dataset.removeRepellor })],
-  ["removeAttractor", (t) => tools.postTasteAction({ action: "remove_attractor", token_id: t.dataset.removeAttractor })],
   ["promoteNode", (t) => sidebar.promoteNodeToThread(t.dataset.promoteNode)],
   ["resolveConflict", (t) => sidebar.resolveMergeConflict(t.dataset.conflictNode || "", t.dataset.resolveConflict, t.dataset.conflictChoice || "keep_a")],
   ["selectRelayPip", (t) => { const k = t.dataset.relayRailKey; if (!k) return; const sid = t.dataset.selectRelayPip; if (state.selectedRelayPip.get(k) === sid) state.selectedRelayPip.delete(k); else state.selectedRelayPip.set(k, sid); if (k.startsWith("stream-")) timeline.scheduleStreamPatch(k.slice(7), { rail: true }); else timeline.renderTimeline(); }],
@@ -492,13 +502,6 @@ function wireEvents() {
   on(dom.voiceEditorTextarea, "input", () => { state.voiceDirty = true; state.voiceSaveMsg = ""; state.voiceLintOverride = clientPreviewLint(dom.voiceEditorTextarea.value, "persona"); if (dom.voiceSaveStatus) dom.voiceSaveStatus.textContent = ""; if (dom.voiceLintList) dom.voiceLintList.innerHTML = renderLintItemsHtml(state.voiceLintOverride); });
   on(dom.btnSaveVoice, "click", () => handlePromptSave("voice", "save"));
   on(dom.btnResetVoice, "click", () => handlePromptSave("voice", "reset"));
-  on(dom.chkIncludeRefManual, "change", async () => {
-    clearError();
-    const next = dom.chkIncludeRefManual.checked;
-    if (state.promptsData) state.promptsData.include_reference_manual = next;
-    try { const d = await apiJson("/api/prompts/select", { method: "POST", body: JSON.stringify({ include_reference_manual: next }) }); state.promptsData = d; prefs.patchPromptsIntoServerState(d); prefs.renderCorePromptEditor(); }
-    catch (err) { dom.chkIncludeRefManual.checked = !next; if (state.promptsData) state.promptsData.include_reference_manual = !next; showError("Could not update Reference Manual setting: " + err.message); }
-  });
   on(dom.coreEditorTextarea, "input", () => { state.coreDirty = true; state.coreSaveMsg = ""; state.coreLintOverride = clientPreviewLint(dom.coreEditorTextarea.value, "core"); if (dom.coreSaveStatus) dom.coreSaveStatus.textContent = ""; if (dom.coreLintList) dom.coreLintList.innerHTML = renderLintItemsHtml(state.coreLintOverride); });
   on(dom.btnSaveCore, "click", () => handlePromptSave("core", "save"));
   on(dom.btnResetCore, "click", () => handlePromptSave("core", "reset"));
@@ -546,9 +549,6 @@ function wireEvents() {
   on(dom.packSelect, "change", () => { state.selectedPack = dom.packSelect.value; refreshState(state.selectedPack); });
   on(dom.btnRunTerrain, "click", () => tools.runTerrain());
   on(dom.btnRunAuditCode, "click", () => tools.runAuditCode());
-  on(dom.btnRunUiAudit, "click", tools.runUiAudit);
-  on(dom.btnCompileTaste, "click", () => { const fb = dom.tasteFeedbackInput.value.trim(); if (!fb) return; dom.tasteFeedbackInput.value = ""; tools.postTasteAction({ action: "compile", feedback: fb }); });
-  on(dom.btnTasteReset, "click", () => tools.postTasteAction({ action: "reset" }));
 
   document.addEventListener("change", (ev) => {
     const gitChk = ev.target && ev.target.closest && ev.target.closest("[data-git-select-path]");

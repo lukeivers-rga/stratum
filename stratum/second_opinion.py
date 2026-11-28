@@ -244,13 +244,13 @@ def fold_second_opinion_back(
     node.steps.append(make_user_step(f"[Second Opinion folded: {clean_label}]\n{enveloped}"))
     node.steps.append(make_model_output_step("Second Opinion findings recorded."))
     node.last_active_at = now_iso_utc()
-    eng._save_topic(node)
+    eng.save_topic(node)
 
-    with eng._state_lock:
+    with eng.state_lock:
         eng.turn_counter += 1
         new_turn_id = eng.turn_counter
     summary_md = f"**Second Opinion ({clean_label})**\n\n{clean_findings}"
-    eng._append_event(TimelineEvent(
+    eng.append_event(TimelineEvent(
         turn_id=new_turn_id,
         timestamp=now_iso_utc(),
         role="assistant",

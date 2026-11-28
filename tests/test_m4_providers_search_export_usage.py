@@ -270,7 +270,7 @@ def test_anthropic_and_openai_streaming_tool_calls_and_redirect_block(monkeypatc
             )
 
         # 4. Anthropic streaming SSE + cache_control + exact usage summing (bypass remote URL validator for localhost mock)
-        monkeypatch.setattr("stratum.providers.validate_provider_base_url", lambda pid, url, resolve_dns=False: url.rstrip("/"))
+        monkeypatch.setattr("stratum.provider_anthropic.validate_provider_base_url", lambda pid, url, resolve_dns=False: url.rstrip("/"))
         anth = AnthropicMessagesBackend("sk-ant-test-key-1234", base_url=mock_base)
         a_deltas: list[str] = []
         res_anth = anth.create_interaction(
@@ -332,12 +332,12 @@ def test_m4_onboarding_multi_provider_search_export_usage_and_version(tmp_path: 
     eng = rt.engine
     from stratum.permanent_thread import TimelineEvent
     fake_google_tok = "AIza" + "SyFakeSecretKey1234567890123456"
-    eng._append_event(TimelineEvent(
+    eng.append_event(TimelineEvent(
         turn_id=1, timestamp="2026-11-26T12:00:00Z", role="user", topic_id="auth_hardening",
         node_id="auth_hardening", node_title="Auth Hardening",
         text=f"Please verify OAuth token rotation and never leak {fake_google_tok} in exports.\n```python\nx = 1",
     ))
-    eng._append_event(TimelineEvent(
+    eng.append_event(TimelineEvent(
         turn_id=1, timestamp="2026-11-26T12:00:05Z", role="assistant", topic_id="auth_hardening",
         node_id="auth_hardening", node_title="Auth Hardening",
         text="Verified OAuth rotation \u2014 all Bearer super_secret_token_987654321 values scrubbed cleanly.",
@@ -457,7 +457,7 @@ def test_m4_oss_release_files_ci_and_scrub_helper() -> None:
     """Verify CI workflow, README rewrite, synced 1.0.0 version, and export scrubber."""
     assert (REPO_ROOT / ".github" / "workflows" / "ci.yml").is_file()
     ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "pytest -q tests" in ci_txt and "audit-code" in ci_txt and "ui_gate_score" in ci_txt and "\u2014" not in ci_txt
+    assert "pytest -q tests" in ci_txt and "audit-code" in ci_txt and "skills lint" in ci_txt and "\u2014" not in ci_txt
     readme_txt = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "uvx --from stratum-ai stratum serve" in readme_txt and "Apache License" in readme_txt and "\u2014" not in readme_txt
     assert "stratum mcp-server" in readme_txt and "mcp-serve`" not in readme_txt
@@ -561,7 +561,7 @@ def test_m4_cold_adversary_hardening_regressions(tmp_path: Path, monkeypatch: py
         ol.create_interaction(model="qwen2.5-coder:14b", system_instruction="", tools=[], input_steps=[{"type": "user", "content": "hi"}], stream=False)
         assert captured_paths[-1] == "/v1/chat/completions"
 
-        monkeypatch.setattr("stratum.providers.validate_provider_base_url", lambda pid, url, resolve_dns=False: url.rstrip("/"))
+        monkeypatch.setattr("stratum.provider_anthropic.validate_provider_base_url", lambda pid, url, resolve_dns=False: url.rstrip("/"))
         anth = AnthropicMessagesBackend("sk-ant-test-key-1234", base_url=f"http://{h}:{p}/v1")
         anth.create_interaction(model="claude-sonnet-4-5", system_instruction="", tools=[], input_steps=[{"type": "user", "content": "hi"}], stream=False)
         assert captured_paths[-1] == "/v1/messages"
@@ -576,7 +576,7 @@ def test_m4_cold_adversary_hardening_regressions(tmp_path: Path, monkeypatch: py
     rt = HarnessServerState(workspace_root=ws, state_dir=tmp_path / "srch_st", ledger_path=tmp_path / "srch_led.json", config_dir=tmp_path / "srch_cfg")
     t2 = rt.thread_store.create_thread(title="Secret Bearer dG9rZW4rZm9vL2Jhcj0= Thread")
     t2_id = t2.thread_id
-    rt.thread_store.get_engine(t2_id)._append_event(TimelineEvent(
+    rt.thread_store.get_engine(t2_id).append_event(TimelineEvent(
         turn_id=1, timestamp="2026-11-26T12:00:00Z", role="user", topic_id="general", node_id="general",
         node_title="General", text="Unique searchable zebra_phoenix_token entry.",
     ))

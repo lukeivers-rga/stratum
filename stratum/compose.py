@@ -244,13 +244,13 @@ def combine_topics_to_thread(
         node_id=merged_node_id, title=clean_title, parent_ids=tuple(unique_ids), relation="merge",
         visibility="thread", pinned_to_index=True, taint_level=merged_taint, taint_sources=merged_sources,
         seed_steps=seed_steps, read_ledger=merged_ledger, pinned_constraints=list(active_rules),
-        pinned_facts=[r.text for r in active_rules], unresolved_conflicts=list(conflicts),
+        unresolved_conflicts=list(conflicts),
         taint_crossing_notice=taint_notice, attached_note_ids=merged_note_ids,
     )
     dst_eng.nodes[merged_node_id] = merged_node
     for r in active_rules:
         dst_eng.pin_constraint(merged_node_id, r.text, turn_id=r.turn_id, scope=r.scope, provenance=TrustTier.T1_HUMAN_DIRECT)
-    dst_eng._save_topic(merged_node)
+    dst_eng.save_topic(merged_node)
 
     return {
         "thread": new_meta.to_dict(),
@@ -304,7 +304,7 @@ def resolve_merge_conflicts(
         resolved_count += 1
 
     target.unresolved_conflicts = list(by_id.values())
-    eng._save_topic(target)
+    eng.save_topic(target)
     return {
         "node_id": target.node_id,
         "resolved_count": resolved_count,
@@ -341,18 +341,18 @@ def promote_node_to_thread(
     promoted.pinned_to_index = True
     promoted.title = clean_title
     dst_eng.nodes[promoted.node_id] = promoted
-    dst_eng._save_topic(promoted)
+    dst_eng.save_topic(promoted)
 
     for ev in src_eng.events:
         if ev.node_id == node_id:
-            dst_eng._append_event(TimelineEvent.from_dict(ev.to_dict()))
+            dst_eng.append_event(TimelineEvent.from_dict(ev.to_dict()))
             dst_eng.turn_counter = max(dst_eng.turn_counter, ev.turn_id)
     for c in promoted.pinned_constraints:
         if c.provenance == TrustTier.T1_HUMAN_DIRECT and c.status == "active":
             dst_eng.pin_constraint(promoted.node_id, c.text, turn_id=c.turn_id, scope=c.scope, provenance=TrustTier.T1_HUMAN_DIRECT)
 
     src_node.visibility = "thread"
-    src_eng._save_topic(src_node)
+    src_eng.save_topic(src_node)
     return {"thread": new_meta.to_dict(), "node_id": promoted.node_id}
 
 
@@ -438,12 +438,12 @@ def fold_thread_back_to_parent(
     parent_node = parent_eng.apply_handback_receipt(dest_node_id, receipt)
     for src in sources:
         parent_node.escalate_taint(max_taint, src)
-    parent_eng._save_topic(parent_node)
+    parent_eng.save_topic(parent_node)
 
-    with parent_eng._state_lock:
+    with parent_eng.state_lock:
         parent_eng.turn_counter += 1
         hb_turn_id = parent_eng.turn_counter
-    parent_eng._append_event(TimelineEvent(
+    parent_eng.append_event(TimelineEvent(
         turn_id=hb_turn_id,
         timestamp=now_iso_utc(),
         role="assistant",
@@ -478,7 +478,7 @@ def split_topic_from_turn(
     """$0.00 mid-history split moving `turn_id` and later turns in that topic to a new child StackNode."""
     tid = thread_store.resolve_thread_id(thread_id, allow_archived=False)
     eng = thread_store.get_engine(tid)
-    with eng._state_lock:
+    with eng.state_lock:
         anchor = next((e for e in eng.events if e.turn_id == turn_id), None)
         if anchor is None:
             raise KeyError(f"Turn #{turn_id} not found.")
@@ -489,7 +489,7 @@ def split_topic_from_turn(
 
         to_move = [e for e in eng.events if e.node_id == source_id and e.turn_id >= turn_id]
         moved_turn_ids = sorted({e.turn_id for e in to_move})
-        new_id = eng._spawn_fresh_topic(title or anchor.text, base_hint=title or f"{source_id}_split")
+        new_id = eng.spawn_fresh_topic(title or anchor.text, base_hint=title or f"{source_id}_split")
         child = eng.nodes[new_id]
         child.title = sanitize_thread_title(title, fallback=f"{source.title} (Split)")
         child.parent_ids = (source_id,)
@@ -519,9 +519,18 @@ def split_topic_from_turn(
             ev.node_id = new_id
             ev.parent_node_id = source_id
             ev.node_title = child.title
-        for c in eng.pinned_constraints:
-            if c.get("topic_id") == source_id and int(c.get("turn_id", 0)) in moved_turn_ids:
-                c["topic_id"] = new_id
+        moved_set = set(moved_turn_ids)
+        kept_src_cons: list[ConstraintRecord] = []
+        for c in source.pinned_constraints:
+            if c.turn_id in moved_set:
+                child.pinned_constraints.append(ConstraintRecord(
+                    constraint_id=c.constraint_id, text=c.text, source_node_id=new_id,
+                    turn_id=c.turn_id, scope=c.scope, status=c.status, provenance=c.provenance,
+                    valid_from=c.valid_from, valid_to=c.valid_to, superseded_by=c.superseded_by, source_sha256=c.source_sha256,
+                ))
+            else:
+                kept_src_cons.append(c)
+        source.pinned_constraints = kept_src_cons
 
         child_user_turns = len({e.turn_id for e in eng.events if e.node_id == new_id and e.role == "user"})
         source_user_turns = len({e.turn_id for e in eng.events if e.node_id == source_id and e.role == "user"})
@@ -531,9 +540,9 @@ def split_topic_from_turn(
         if source.turn_count >= 1:
             source.pinned_to_index = True
         child.last_active_at = now_iso_utc()
-        eng._rewrite_events_atomic()
-        eng._save_topic(source)
-        eng._save_topic(child)
+        eng.rewrite_events_atomic()
+        eng.save_topic(source)
+        eng.save_topic(child)
 
     return {
         "split": True,

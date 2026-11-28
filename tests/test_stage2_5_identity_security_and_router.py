@@ -76,7 +76,6 @@ from stratum.prompts import (
 from stratum.server import HarnessServerState, create_server
 from stratum.skills import SkillPack, SkillRegistry, SkillRouter, mcp_skill_to_pack
 from stratum.stacks import (
-    WORK_MIN_CACHE_PREFIX_TOKENS,
     PackRegistry,
     ScarStore,
     StackPrefixCache,
@@ -121,10 +120,9 @@ def _http_call(
 
 
 def test_shipped_prompts_dual_tier_cache_floor_and_loader_security(tmp_path: Path) -> None:
-    # 1. All 5 shipped artifacts pass unified lint with 0 errors
+    # 1. All 4 shipped prompt artifacts pass unified lint with 0 errors
     for rel, kind in (
         ("core_mechanics.md", "core"),
-        ("reference_manual.md", "core"),
         ("personas/chief_of_staff.md", "persona"),
         ("personas/terse_engineer.md", "persona"),
         ("personas/sparring_partner.md", "persona"),
@@ -184,15 +182,14 @@ def test_shipped_prompts_dual_tier_cache_floor_and_loader_security(tmp_path: Pat
     assert "Check edge cases first." in fast_custom.system_block
     assert "Fourth move excluded" not in fast_custom.system_block
 
-    # 6. Work-tier stack compilation clears >= 6,400 conservative real tokens & monotonic order
+    # 6. Work-tier stack compilation is byte-stable with monotonic Tier-1 order (zero artificial padding)
     pack = PackRegistry().get("permanent_ops")
     assert pack is not None
     scars_path = tmp_path / "scars.jsonl"
     scars = ScarStore(scars_path)
     compiled = compile_stack(pack=pack, workspace=ws, scar_store=scars, prompt_loader=loader)
-    assert compiled.est_real_prefix_tokens >= WORK_MIN_CACHE_PREFIX_TOKENS
-    assert compiled.cache_floor_met is True
-    assert compiled.est_cached_on_small_turn2 >= 4096
+    assert compiled.est_real_prefix_tokens >= 1000
+    assert not hasattr(compiled, "cache_floor_met")
     # Verify monotonic Tier-1 order: Core -> Subordination Persona -> Zone B -> Zone A -> Zone C
     sys_txt = compiled.system_instruction
     idx_core = sys_txt.index("# Core Mechanics Stack")
@@ -686,8 +683,9 @@ def test_server_auth_prompts_api_front_door_router_and_timings_waterfall(tmp_pat
         assert st_p == 200
         p_data = json.loads(raw_p)
         assert p_data["active_persona"] == "chief_of_staff"
-        assert p_data["cache_floor_met"] is True
-        assert p_data["est_real_prefix_tokens"] >= WORK_MIN_CACHE_PREFIX_TOKENS
+        assert "cache_floor_met" not in p_data
+        assert "include_reference_manual" not in p_data
+        assert p_data["est_real_prefix_tokens"] >= 1000
         assert len(p_data["personas"]) >= 3
 
         st_sel, _h, raw_sel = _http_call(base, "/api/prompts/select", method="POST", body={"persona": "terse_engineer"}, headers=auth_hdrs)
@@ -707,10 +705,10 @@ def test_server_auth_prompts_api_front_door_router_and_timings_waterfall(tmp_pat
         assert "read_file" in recorded_calls[0]["tools"]
         assert '"execution_tier": "fast"' in raw_c1.decode("utf-8")
 
-        # 5. Turn 2: workspace/code question routes to `work` tier (>= 6400 real tok, full toolset)
+        # 5. Turn 2: workspace/code question routes to `work` tier (full compiled stack + full toolset)
         st_c2, _h, raw_c2 = _http_call(base, "/api/chat", method="POST", body={"message": "Inspect server.py and run pytest", "lens": "balanced"}, headers=auth_hdrs)
         assert st_c2 == 200
-        assert recorded_calls[1]["system_len"] > 20000
+        assert recorded_calls[1]["system_len"] > recorded_calls[0]["system_len"] * 2
         assert "read_file" in recorded_calls[1]["tools"]
         assert '"execution_tier": "work"' in raw_c2.decode("utf-8")
 
@@ -746,7 +744,7 @@ def test_server_auth_prompts_api_front_door_router_and_timings_waterfall(tmp_pat
         assert st_s == 200 and state_ms < 50.0
         s_data = json.loads(raw_s)
         assert s_data["last_timings"] is not None
-        assert s_data["stack"]["cache_floor_met"] is True
+        assert "cache_floor_met" not in s_data["stack"]
         ext_node = next(n for n in s_data["nodes"] if n["node_id"] == "ext_view")
         assert ext_node["is_external_tainted"] is True
         assert ext_node["taint_level"] == 3
@@ -958,7 +956,7 @@ def test_live_user_test1_zero_silent_queuing_and_routing_hygiene(tmp_path: Path)
     assert sq.drain_guidance() == []
 
     # 5. rehome_turn() propagates monotonic taint from tainted source to clean target
-    eng._append_event(TimelineEvent(turn_id=99, timestamp="2026-11-26T00:00:00Z", role="user", topic_id="tainted_node", node_id="tainted_node", text="check"))
+    eng.append_event(TimelineEvent(turn_id=99, timestamp="2026-11-26T00:00:00Z", role="user", topic_id="tainted_node", node_id="tainted_node", text="check"))
     eng._ensure_topic("clean_dest", "clean dest")
     assert eng.nodes["clean_dest"].taint_level == TrustTier.T1_HUMAN_DIRECT
     eng.rehome_turn(99, "clean_dest")

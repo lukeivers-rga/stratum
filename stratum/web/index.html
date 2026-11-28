@@ -642,43 +642,6 @@
                 <pre class="code-viewer mono" id="terrain-markdown-viewer" hidden></pre>
               </div>
 
-              <div class="folio-section">
-                <div class="section-head">
-                  <h3 class="section-title">UI Preview &amp; Style Rules</h3>
-                  <span class="section-sub mono" id="ui-audit-score-badge">Ready</span>
-                </div>
-                <iframe
-                  id="ui-preview-frame"
-                  class="preview-frame"
-                  title="Sandboxed HTML preview"
-                  sandbox=""
-                  referrerpolicy="no-referrer"
-                  srcdoc="<!doctype html><html><body style='font-family:Georgia,serif;background:#f7f5f0;color:#141413;padding:24px;'><h2>Preview Ready</h2><p>Paste HTML below to inspect in a sandboxed frame and run style checks.</p></body></html>"
-                ></iframe>
-                <div class="inline-actions">
-                  <button type="button" class="btn-primary" id="btn-run-ui-audit">Run Style Check</button>
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="chk-use-taste" checked>
-                    <span>Apply saved style rules</span>
-                  </label>
-                </div>
-                <textarea id="ui-html-editor" class="code-textarea mono" rows="5" placeholder="Paste HTML/CSS snippet here to inspect and run style checks..." aria-label="HTML source for style check"></textarea>
-                <ul class="detail-list" id="ui-audit-violations"></ul>
-
-                <div class="inline-form">
-                  <input
-                    type="text"
-                    id="taste-feedback-input"
-                    class="text-control"
-                    placeholder="e.g. Avoid rounded cards and shadows; prefer serif headings and #b84a27 rust"
-                    aria-label="Style feedback"
-                  >
-                  <button type="button" class="btn-inline" id="btn-compile-taste">Save Rule</button>
-                  <button type="button" class="action-link" id="btn-taste-reset">Reset</button>
-                </div>
-                <ul class="detail-list" id="taste-rules-list"></ul>
-              </div>
-
               <!-- Opt-in Engine Internals (Hidden by Default for Calm Plain-English Chrome) -->
               <div class="folio-section internals-toggle-row">
                 <label class="checkbox-inline">
@@ -704,7 +667,6 @@
                     </div>
                     <div class="budget-stats mono" id="budget-stats-row"></div>
                   </div>
-                  <div class="sparkline-wrap" id="context-sparkline"></div>
                 </div>
 
                 <div class="folio-section" id="timing-waterfall-section">
@@ -731,10 +693,6 @@
                     <h3 class="section-title">Core Mechanics Prompt</h3>
                     <span class="section-sub mono" id="core-prompt-meta">default</span>
                   </div>
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="chk-include-ref-manual" checked>
-                    <span>Include Reference Manual (work tier cache floor)</span>
-                  </label>
                   <details class="voice-editor-details" id="core-editor-details">
                     <summary class="voice-editor-summary">Edit core_mechanics.md...</summary>
                     <div class="voice-editor-body">

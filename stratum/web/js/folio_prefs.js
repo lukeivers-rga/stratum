@@ -94,7 +94,6 @@ export function renderCorePromptEditor() {
   if (!core) return;
   dom.corePromptMeta.textContent =
     (core.source || "default") + " | work ~" + Number(core.est_work_tokens || 0).toLocaleString() + " tok | fast ~" + Number(core.est_fast_tokens || 0) + " tok";
-  if (dom.chkIncludeRefManual) dom.chkIncludeRefManual.checked = state.promptsData.include_reference_manual !== false;
   if (dom.coreEditorTextarea && !state.coreDirty && typeof core.content === "string") dom.coreEditorTextarea.value = core.content;
   if (dom.btnResetCore) dom.btnResetCore.hidden = core.source !== "override";
   if (dom.coreSaveStatus) dom.coreSaveStatus.textContent = state.coreSaveMsg || "";
@@ -223,11 +222,10 @@ export function renderEngineInternals() {
     .map((p) => '<option value="' + escapeHtml(p.slug) + '"' + (p.slug === stack.pack_slug ? " selected" : "") + ">" + escapeHtml(p.slug) + "</option>")
     .join("");
   const realPrefix = Number(stack.est_real_prefix_tokens || stack.est_total_prefix_tokens || 0);
-  const cacheFloorMet = stack.cache_floor_met !== undefined ? Boolean(stack.cache_floor_met) : realPrefix >= 6400;
-  const estSmallT2 = Number(stack.est_cached_on_small_turn2 || Math.max(0, realPrefix - 2049));
+  const ctxWin = Number(s.context_window || 0);
   dom.stackKpiGrid.innerHTML =
-    '<div class="metric-cell"><span class="metric-label">Real Prefix</span><span class="metric-val mono">' + realPrefix.toLocaleString() + " tok</span></div>" +
-    '<div class="metric-cell"><span class="metric-label">Cache Floor (6.4K)</span><span class="metric-val mono" data-tone="' + (cacheFloorMet ? "safe" : "warn") + '">' + (cacheFloorMet ? "met" : "below") + " (" + estSmallT2.toLocaleString() + " T2)</span></div>" +
+    '<div class="metric-cell"><span class="metric-label">Prefix Tokens</span><span class="metric-val mono">~' + realPrefix.toLocaleString() + " tok</span></div>" +
+    '<div class="metric-cell"><span class="metric-label">Context Window</span><span class="metric-val mono">' + (ctxWin > 0 ? Math.round(ctxWin / 1000).toLocaleString() + "K" : "auto") + "</span></div>" +
     '<div class="metric-cell"><span class="metric-label">Active Persona</span><span class="metric-val mono">' + escapeHtml(stack.active_persona || (s.prompts && s.prompts.active_persona) || "chief_of_staff") + "</span></div>" +
     '<div class="metric-cell"><span class="metric-label">Last Cache Hit</span><span class="metric-val mono" data-tone="safe">' + (typeof lt.cache_hit_pct === "number" ? lt.cache_hit_pct.toFixed(1) + "%" : "ready") + "</span></div>";
 
@@ -248,9 +246,7 @@ export function patchPromptsIntoServerState(data) {
   if (!data || !state.serverState) return;
   if (state.serverState.stack) {
     if (data.active_persona) state.serverState.stack.active_persona = data.active_persona;
-    if (typeof data.cache_floor_met === "boolean") state.serverState.stack.cache_floor_met = data.cache_floor_met;
     if (typeof data.est_real_prefix_tokens === "number") state.serverState.stack.est_real_prefix_tokens = data.est_real_prefix_tokens;
-    if (typeof data.est_cached_on_small_turn2 === "number") state.serverState.stack.est_cached_on_small_turn2 = data.est_cached_on_small_turn2;
   }
   if (state.serverState.prompts && data.active_persona) state.serverState.prompts.active_persona = data.active_persona;
   if (state.serverState.onboarding && data.active_persona) state.serverState.onboarding.active_persona = data.active_persona;

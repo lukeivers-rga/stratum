@@ -18,10 +18,51 @@ _BIDI_AND_INVISIBLE_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200b-\u200f\u
 _CTRL_NON_NEWLINE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _CTRL_ALL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
-_SECRET_SCRUB_RE = re.compile(
+SECRET_SCRUB_RE = re.compile(
     r"(?:AIza[0-9A-Za-z_-]{16,}|sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}"
     r"|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|Bearer\s+[A-Za-z0-9._+/=-]{10,})"
 )
+
+IMMUTABLE_HARNESS_DIRS = frozenset({".git", ".stratum", ".stack-harness", ".thread_state"})
+
+SUBPROCESS_SCRUB_ENV_EXACT = frozenset({
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
+    "GITHUB_TOKEN", "GH_TOKEN", "STRATUM_CONFIG_DIR", "STRATUM_STATE_DIR",
+    "STACK_HARNESS_CONFIG_DIR", "STACK_HARNESS_STATE_DIR",
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS", "NPM_TOKEN", "PYPI_API_TOKEN", "TWINE_PASSWORD",
+    "DOCKER_PASSWORD", "SSH_AUTH_SOCK", "GPG_AGENT_INFO",
+    "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "NODE_OPTIONS", "RUBYOPT", "PERL5OPT",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+})
+
+SUBPROCESS_SCRUB_ENV_PREFIXES = ("AWS_", "GOOGLE_", "AZURE_", "GCP_", "STRATUM_", "STACK_HARNESS_")
+SUBPROCESS_SCRUB_ENV_TOKENS = ("API_KEY", "SECRET", "TOKEN", "PASSWORD", "CREDENTIAL")
+
+
+def scrubbed_subprocess_env(
+    extra: dict[str, str] | None = None,
+    *,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a clean copy of `os.environ` (or `base_env`) stripped of credentials, harness dirs, and loader hijack vars."""
+    source = os.environ if base_env is None else base_env
+    out: dict[str, str] = {}
+    for k, v in source.items():
+        ku = k.upper()
+        if ku in SUBPROCESS_SCRUB_ENV_EXACT or ku.startswith(SUBPROCESS_SCRUB_ENV_PREFIXES):
+            continue
+        if any(tok in ku for tok in SUBPROCESS_SCRUB_ENV_TOKENS):
+            continue
+        out[k] = v
+    if extra:
+        out.update(extra)
+    return out
+
+
+def has_bidi_or_invisible(text: str) -> bool:
+    """Return True if `text` contains Unicode BiDi override or invisible control characters."""
+    return bool(_BIDI_AND_INVISIBLE_RE.search(text or ""))
 
 # Exit codes that indicate ordinary shell usage/missing binary errors, NOT OS sandbox denials.
 _QUICK_REJECT_EXIT_CODES = frozenset({0, 2, 126, 127})
@@ -135,7 +176,7 @@ def scrub_secrets(text: str, *, secret: str = "") -> str:
     out = text or ""
     if secret and len(secret) >= 4:
         out = out.replace(secret, "[REDACTED]")
-    return _SECRET_SCRUB_RE.sub("[REDACTED_SECRET]", out)
+    return SECRET_SCRUB_RE.sub("[REDACTED_SECRET]", out)
 
 
 @dataclass(frozen=True)
@@ -213,14 +254,20 @@ def classify_sandbox_denial(
 
 
 __all__ = [
+    "IMMUTABLE_HARNESS_DIRS",
+    "SUBPROCESS_SCRUB_ENV_EXACT",
+    "SUBPROCESS_SCRUB_ENV_PREFIXES",
+    "SUBPROCESS_SCRUB_ENV_TOKENS",
     "SandboxDenial",
     "check_symlink_ancestors",
     "classify_sandbox_denial",
+    "has_bidi_or_invisible",
     "is_within",
     "is_within_casefold",
     "norm_case_path",
     "resolve_jailed_path",
     "scrub_secrets",
+    "scrubbed_subprocess_env",
     "strip_bidi_and_control",
     "strip_bidi_and_controls",
 ]

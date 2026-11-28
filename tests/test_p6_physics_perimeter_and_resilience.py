@@ -51,7 +51,7 @@ from stratum.providers import _parse_openai_non_stream
 from stratum.relay import _build_stage_seed_prompt, normalize_relay_stages
 from stratum.search_export import scrub_export_text
 from stratum.server import HarnessServerState, create_server
-from stratum.thread_projections import TimelineEvent
+from stratum.permanent_thread import TimelineEvent
 from stratum.tools import WorkspaceTools
 from stratum.transcript_repair import (
     is_safety_rejection,
@@ -499,7 +499,7 @@ def test_p2_p6_fulltext_search_around_turn_lossless_export_scopes_relay_and_t3(t
     ws.mkdir()
     rt = HarnessServerState(workspace_root=ws, state_dir=tmp_path / "st_tl", ledger_path=tmp_path / "l_tl.json")
     long_text = ("alpha " * 900) + "NEEDLE_BEYOND_5000_CHARS"
-    rt.engine._append_event(TimelineEvent(turn_id=1, timestamp="2026-11-27T00:00:00Z", role="assistant", topic_id="main", text=long_text))
+    rt.engine.append_event(TimelineEvent(turn_id=1, timestamp="2026-11-27T00:00:00Z", role="assistant", topic_id="main", text=long_text))
     search_res = rt.search_workspace("NEEDLE_BEYOND_5000_CHARS")
     assert len(search_res["hits"]) == 1 and search_res["hits"][0]["turn_id"] == 1
 
@@ -509,7 +509,7 @@ def test_p2_p6_fulltext_search_around_turn_lossless_export_scopes_relay_and_t3(t
 
     fake_key = "AIza" + "SyDummyLeakKey1234567890"
     fake_bearer = "secret_token_1234567890abcdef"
-    rt.engine._append_event(TimelineEvent(
+    rt.engine.append_event(TimelineEvent(
         turn_id=2, timestamp="2026-11-27T00:00:00Z", role="assistant", topic_id="t1", text="Final answer",
         thought_text="Deep reasoning", workstream_steps=[{
             "kind": "tool", "name": "read_file", "target": "a.py", "status": "done",
@@ -532,8 +532,8 @@ def test_p2_p6_fulltext_search_around_turn_lossless_export_scopes_relay_and_t3(t
 
     # 3. GET /api/timeline?around_turn=<N> centers around target turn
     for tid in range(3, 15):
-        rt.engine._append_event(TimelineEvent(turn_id=tid, timestamp="2026-11-27T00:00:00Z", role="user", topic_id="main", text=f"Turn {tid}"))
-        rt.engine._append_event(TimelineEvent(turn_id=tid, timestamp="2026-11-27T00:00:01Z", role="assistant", topic_id="main", text=f"Reply {tid}"))
+        rt.engine.append_event(TimelineEvent(turn_id=tid, timestamp="2026-11-27T00:00:00Z", role="user", topic_id="main", text=f"Turn {tid}"))
+        rt.engine.append_event(TimelineEvent(turn_id=tid, timestamp="2026-11-27T00:00:01Z", role="assistant", topic_id="main", text=f"Reply {tid}"))
     page = rt.timeline_page(around_turn=6, limit=6)
     turn_ids = sorted({ev["turn_id"] for ev in page["events"]})
     assert 6 in turn_ids and len(page["events"]) <= 6

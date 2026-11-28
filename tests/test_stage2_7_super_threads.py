@@ -55,33 +55,21 @@ def _http_call(
     return status, raw
 
 
-def test_legacy_migration_symlink_rejection_and_title_sanitization(tmp_path: Path) -> None:
-    state_dir = tmp_path / "legacy_state"
-    legacy_eng = PermanentThreadEngine(state_dir)
+def test_clean_thread_store_bootstrap_and_title_sanitization(tmp_path: Path) -> None:
+    state_dir = tmp_path / "clean_state"
+    store = SuperThreadStore(state_dir)
+    assert store.active_thread_id == "main"
+    assert (state_dir / "threads_index.json").is_file()
     bk = type("B", (), {
         "create_interaction": lambda self, **kw: LLMCallResponse(
-            steps=[make_model_output_step("Migrated reply.")],
+            steps=[make_model_output_step("Clean thread reply.")],
             usage=TokenUsage(total_input_tokens=50, total_output_tokens=10),
             wall_ms=2.0,
         )
     })()
-    legacy_eng.send_turn("Legacy message before upgrade", backend=bk, explicit_topic="alpha")
-    assert (state_dir / "events.jsonl").is_file()
-
-    # Plant a symlink inside legacy state root; migration must skip it safely
-    outside = tmp_path / "outside_secret.txt"
-    outside.write_text("do not move", encoding="utf-8")
-    if (state_dir / "timings.jsonl").exists():
-        (state_dir / "timings.jsonl").unlink()
-    (state_dir / "timings.jsonl").symlink_to(outside)
-
-    store = SuperThreadStore(state_dir)
-    assert store.active_thread_id == "main"
-    assert (state_dir / "threads_index.json").is_file()
+    store.active_engine.send_turn("Hello clean thread", backend=bk, explicit_topic="alpha")
     assert (state_dir / "threads" / "main" / "events.jsonl").is_file()
     assert not (state_dir / "events.jsonl").exists()
-    assert not (state_dir / "threads" / "main" / "timings.jsonl").exists()
-    assert outside.read_text(encoding="utf-8") == "do not move"
     assert len(store.active_engine.events) == 2
 
     # Title sanitization: BiDi stripped, em dash neutralized, capped at 80 chars
