@@ -22,6 +22,7 @@ from stratum.engine import (
 from stratum.media import content_blocks_to_openai
 from stratum.provider_anthropic import (
     AnthropicMessagesBackend,
+    _anthropic_thinking_config,
     _anthropic_usage_from_dict,
     _assemble_anthropic_blocks,
     _convert_tools_for_anthropic,

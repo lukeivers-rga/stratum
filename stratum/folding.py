@@ -1,6 +1,7 @@
 """Unified AgentLoopRunner with phase folding, steering, skill gates, and enriched SSE tool cards."""
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +57,7 @@ class AgentRunResult:
     last_response_steps: list[dict[str, Any]] = field(default_factory=list)
     hop_timings: list[HopTiming] = field(default_factory=list)
     tool_timings: list[ToolTiming] = field(default_factory=list)
+    phase_steps: list[dict[str, Any]] = field(default_factory=list)
     truncated: bool = False
 
 
@@ -272,6 +274,7 @@ class AgentLoopRunner:
             last_response_steps=totals["last_steps"],
             hop_timings=hop_timings,
             tool_timings=tool_timings,
+            phase_steps=copy.deepcopy(self.controller.phase_steps),
             truncated=bool(truncated),
         )
         if self.emit_done:
@@ -313,6 +316,7 @@ class AgentLoopRunner:
         totals["out"] += resp.usage.total_output_tokens
         totals["thought"] += resp.usage.total_thought_tokens
         totals["cost"] += step_cost
+        self.controller.record_provider_usage(resp.usage)
         if self.emit_done:
             emit_event(
                 cb, "metrics", step=step_num, input_tokens=resp.usage.total_input_tokens,
@@ -454,6 +458,7 @@ class AgentLoopRunner:
         *,
         task_prompt: str = "",
         prior_read_ledger: dict[str, dict[str, Any]] | None = None,
+        prior_prefix_tokens: int = 0,
         on_event: EventCallback | None = None,
     ) -> AgentRunResult:
         cb = on_event or self.on_event
@@ -464,5 +469,6 @@ class AgentLoopRunner:
             turn_entry_step,
             task_prompt=task_prompt,
             prior_read_ledger=prior_read_ledger,
+            prior_prefix_tokens=prior_prefix_tokens,
         )
         return self._run_core(cb=cb)

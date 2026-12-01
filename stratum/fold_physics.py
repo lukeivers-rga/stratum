@@ -6,7 +6,11 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from stratum.budget import _LOCAL_ZERO_COST_PROVIDERS, _lookup_model_pricing
+from stratum.budget import (
+    DEFAULT_DISTILLER_MODEL,
+    _LOCAL_ZERO_COST_PROVIDERS,
+    _lookup_model_pricing,
+)
 
 MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "gemini-4-neon": 1_048_576,
@@ -17,9 +21,16 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "gemini-2.5-pro": 1_048_576,
     "gemini-2.5-flash": 1_048_576,
     "gemini-2.5-flash-lite": 1_048_576,
+    "claude-opus-5-5": 1_000_000,
+    "claude-sonnet-5-5": 1_000_000,
+    "claude-haiku-5-5": 1_000_000,
+    "claude-opus-5": 1_000_000,
+    "claude-sonnet-5": 1_000_000,
+    "claude-haiku-5": 1_000_000,
     "claude-sonnet-4-6": 200_000,
     "claude-sonnet-4-5": 200_000,
     "claude-opus-4-6": 200_000,
+    "claude-opus-4-5": 200_000,
     "claude-haiku-4-5": 200_000,
     "gpt-5": 400_000,
     "gpt-5-mini": 400_000,
@@ -40,17 +51,48 @@ CONTEXT_PRESSURE_RATIO = 0.80
 def get_model_context_window(model: str, provider: str = "gemini") -> int:
     """Return the active model's effective input context window in tokens."""
     clean = (model or "").strip().lower()
-    if clean in MODEL_CONTEXT_WINDOWS:
-        return MODEL_CONTEXT_WINDOWS[clean]
-    for prefix, limit in MODEL_CONTEXT_WINDOWS.items():
-        if clean.startswith(prefix):
-            return limit
+    bare = clean.split("/", 1)[-1]
+    if bare in MODEL_CONTEXT_WINDOWS:
+        return MODEL_CONTEXT_WINDOWS[bare]
+    for prefix in sorted(MODEL_CONTEXT_WINDOWS, key=len, reverse=True):
+        if bare.startswith(prefix):
+            return MODEL_CONTEXT_WINDOWS[prefix]
     prov = (provider or "").strip().lower()
     if prov in MODEL_CONTEXT_WINDOWS:
         return MODEL_CONTEXT_WINDOWS[prov]
     if prov == "gemini":
         return 1_048_576
     return DEFAULT_CONTEXT_WINDOW
+
+
+def estimate_expected_remaining_calls(
+    observed_calls: int,
+    completed_turns: int,
+    *,
+    remaining_turns: int = 3,
+) -> float:
+    """Estimate expected remaining model calls from observed calls-per-turn history."""
+    horizon = max(1, int(remaining_turns))
+    if completed_turns > 0 and observed_calls > 0:
+        calls_per_turn = max(1.0, float(observed_calls) / float(completed_turns))
+    else:
+        calls_per_turn = 1.0
+    return round(max(1.0, calls_per_turn * horizon), 3)
+
+
+def estimate_distill_cost_usd(
+    fold_tokens: int,
+    *,
+    est_output_tokens: int,
+    distiller_model: str = DEFAULT_DISTILLER_MODEL,
+    distiller_provider: str = "",
+) -> float:
+    """Estimate real sidecar distiller USD cost from `fold_tokens` and distiller model pricing."""
+    d_model = (distiller_model or DEFAULT_DISTILLER_MODEL).strip()
+    d_pricing = _lookup_model_pricing(d_model, provider=distiller_provider)
+    in_cost = max(0, int(fold_tokens)) * d_pricing["input_uncached"] / 1_000_000.0
+    out_cost = max(0, int(est_output_tokens)) * d_pricing["output_and_thought"] / 1_000_000.0
+    return in_cost + out_cost
 
 
 @dataclass(frozen=True)
@@ -85,35 +127,63 @@ def evaluate_boundary_breakeven(
     *,
     fold_tokens: int,
     est_summary_tokens: int,
-    remaining_turns: int = 3,
+    expected_calls: float | None = None,
+    remaining_turns: int | None = None,
+    calls_per_turn: float = 1.0,
+    recent_tail_tokens: int = 0,
+    observed_cached_share: float | None = None,
     model: str = "gemini-4-neon",
     provider: str = "gemini",
-    distill_cost_usd: float = 0.002,
+    distiller_model: str = DEFAULT_DISTILLER_MODEL,
+    distiller_provider: str = "",
+    distill_cost_usd: float | None = None,
     working_tokens: int | None = None,
 ) -> FoldDecision:
-    """Natural-boundary fold: fold iff net cached-token savings beat cache-rewrite + distill cost."""
+    """Natural-boundary fold: fold iff net weighted savings over expected calls beat rewrite + distill cost."""
     eff_working = working_tokens if working_tokens is not None else fold_tokens
     win = max(4096, get_model_context_window(model, provider))
     ratio = eff_working / float(win)
-    if fold_tokens <= 0 or est_summary_tokens >= fold_tokens:
+    summary_only = max(0, int(est_summary_tokens))
+    eff_summary = summary_only + max(0, int(recent_tail_tokens))
+    if fold_tokens <= 0 or eff_summary >= fold_tokens:
         return FoldDecision(False, "no_token_reduction", eff_working, win, round(ratio, 4))
     if ratio >= CONTEXT_PRESSURE_RATIO:
         return FoldDecision(True, "context_pressure", eff_working, win, round(ratio, 4))
     if (provider or "").strip().lower() in _LOCAL_ZERO_COST_PROVIDERS:
         # Local models have zero API dollar cost; fold at boundaries only under real KV-RAM pressure (>50%).
-        should = ratio >= 0.50 and (fold_tokens - est_summary_tokens) >= 4096
+        should = ratio >= 0.50 and (fold_tokens - eff_summary) >= 4096
         return FoldDecision(should, "local_kv_pressure" if should else "local_cache_warm", eff_working, win, round(ratio, 4))
 
     pricing = _lookup_model_pricing(model, provider=provider)
     rate_cached = pricing["input_cached"] / 1_000_000.0
+    rate_uncached = pricing["input_uncached"] / 1_000_000.0
     # Cache rewrite cost: uncached input rate (Anthropic ephemeral writes add 1.25x).
     default_write_mult = 1.25 if (provider or "").strip().lower() == "anthropic" else 1.0
     write_per_1m = pricing.get("input_cache_write", pricing["input_uncached"] * default_write_mult)
     rate_write = write_per_1m / 1_000_000.0
 
-    k_rem = max(1, int(remaining_turns))
-    savings = k_rem * (fold_tokens - est_summary_tokens) * rate_cached
-    rewrite_cost = (est_summary_tokens * rate_write) + max(0.0, float(distill_cost_usd))
+    if expected_calls is not None:
+        k_calls = max(1.0, float(expected_calls))
+    else:
+        turns_rem = 3 if remaining_turns is None else max(1, int(remaining_turns))
+        k_calls = max(1.0, float(turns_rem) * max(1.0, float(calls_per_turn)))
+
+    # Weight per-call input cost by observed cached share (default 1.0 = conservative stay-warm assumption).
+    share = 1.0 if observed_cached_share is None else max(0.0, min(1.0, float(observed_cached_share)))
+    eff_in_rate = (share * rate_cached) + ((1.0 - share) * rate_uncached)
+
+    eff_distill = (
+        max(0.0, float(distill_cost_usd))
+        if distill_cost_usd is not None
+        else estimate_distill_cost_usd(
+            fold_tokens,
+            est_output_tokens=summary_only,
+            distiller_model=distiller_model,
+            distiller_provider=distiller_provider,
+        )
+    )
+    savings = k_calls * (fold_tokens - eff_summary) * eff_in_rate
+    rewrite_cost = (eff_summary * rate_write) + eff_distill
     profitable = savings > rewrite_cost
     return FoldDecision(
         should_fold=profitable,
@@ -132,8 +202,16 @@ def should_fold_for_physics(
     model: str,
     provider: str = "gemini",
     at_natural_boundary: bool = False,
+    fold_tokens: int | None = None,
     est_summary_tokens: int | None = None,
-    remaining_turns: int = 3,
+    recent_tail_tokens: int = 0,
+    expected_calls: float | None = None,
+    remaining_turns: int | None = None,
+    calls_per_turn: float = 1.0,
+    observed_cached_share: float | None = None,
+    distiller_model: str = DEFAULT_DISTILLER_MODEL,
+    distiller_provider: str = "",
+    distill_cost_usd: float | None = None,
     explicit_token_override: int | None = None,
 ) -> FoldDecision:
     """Unified physics-first folding gate (honoring explicit caller override only when set)."""
@@ -149,39 +227,76 @@ def should_fold_for_physics(
         )
     if not at_natural_boundary:
         return evaluate_context_pressure(working_tokens, model=model, provider=provider)
-    est_sum = est_summary_tokens if est_summary_tokens is not None else max(400, min(2500, working_tokens // 6))
+    retiring = working_tokens if fold_tokens is None else int(fold_tokens)
+    est_sum = est_summary_tokens if est_summary_tokens is not None else max(400, min(2500, retiring // 6))
     return evaluate_boundary_breakeven(
-        fold_tokens=working_tokens,
+        fold_tokens=retiring,
         est_summary_tokens=est_sum,
+        expected_calls=expected_calls,
         remaining_turns=remaining_turns,
+        calls_per_turn=calls_per_turn,
+        recent_tail_tokens=recent_tail_tokens,
+        observed_cached_share=observed_cached_share,
         model=model,
         provider=provider,
+        distiller_model=distiller_model,
+        distiller_provider=distiller_provider,
+        distill_cost_usd=distill_cost_usd,
         working_tokens=working_tokens,
     )
 
 
 class ProgressCircuitBreaker:
-    """Behavioral non-progress breaker halting identical loops, A->B->A->B ping-pong, error storms, and fold loops."""
+    """Behavioral non-progress breaker halting identical loops, generalized cycles, error storms, and fold loops."""
 
     def __init__(
         self,
         *,
         max_identical_calls: int = 3,
+        max_poll_identical_calls: int = 10,
         max_consecutive_errors: int = 5,
         max_fold_aborts: int = 2,
+        poll_tools: set[str] | frozenset[str] | tuple[str, ...] | None = None,
     ) -> None:
         self.max_identical_calls = max(2, int(max_identical_calls))
+        self.max_poll_identical_calls = max(self.max_identical_calls + 1, int(max_poll_identical_calls))
         self.max_consecutive_errors = max(2, int(max_consecutive_errors))
         self.max_fold_aborts = max(1, int(max_fold_aborts))
+        self.poll_tools: frozenset[str] = frozenset(
+            str(t).strip() for t in (poll_tools or ()) if str(t).strip()
+        )
+        self._window_size = max(12, self.max_identical_calls * 2, self.max_poll_identical_calls + 2)
         self._recent_fingerprints: list[str] = []
         self._consecutive_errors = 0
         self._fold_aborts = 0
 
     @staticmethod
     def _fingerprint(name: str, args: dict[str, Any], result_text: str) -> str:
-        args_h = hashlib.sha256(json.dumps(args or {}, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
-        res_h = hashlib.sha256((result_text or "")[:1024].encode("utf-8")).hexdigest()[:12]
+        args_h = hashlib.sha256(json.dumps(args or {}, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+        res_h = hashlib.sha256((result_text or "").encode("utf-8")).hexdigest()[:16]
         return f"{name}:{args_h}:{res_h}"
+
+    def _detect_repeating_cycle(self) -> tuple[str | None, bool]:
+        n_fp = len(self._recent_fingerprints)
+        for period in range(2, (n_fp // 2) + 1):
+            prev_cycle = self._recent_fingerprints[-2 * period : -period]
+            curr_cycle = self._recent_fingerprints[-period:]
+            if prev_cycle == curr_cycle and len(set(curr_cycle)) >= 2:
+                if period == 2:
+                    t_a = curr_cycle[0].split(":", 1)[0]
+                    t_b = curr_cycle[1].split(":", 1)[0]
+                    return (
+                        f"CIRCUIT_BREAKER (ping_pong_loop): Alternating repeating calls (`{t_a}` <-> "
+                        f"`{t_b}`) made zero observable progress. Break the cycle and conclude or escalate.",
+                        True,
+                    )
+                chain = " -> ".join(f"`{fp.split(':', 1)[0]}`" for fp in curr_cycle)
+                return (
+                    f"CIRCUIT_BREAKER (repeating_cycle): Repeating {period}-step cycle ({chain}) "
+                    "made zero observable progress. Break the cycle and conclude or escalate.",
+                    True,
+                )
+        return None, False
 
     def record_fold_aborted(self) -> tuple[str | None, bool]:
         """Record an aborted compaction fold; halt if repeated compaction loops occur."""
@@ -201,36 +316,35 @@ class ProgressCircuitBreaker:
         result_text: str,
         *,
         is_error: bool,
+        is_poll: bool = False,
     ) -> tuple[str | None, bool]:
         """Record one tool execution regardless of is_error; return `(message, should_halt)`."""
         fp = self._fingerprint(name, args, result_text)
         self._recent_fingerprints.append(fp)
-        if len(self._recent_fingerprints) > 12:
-            self._recent_fingerprints = self._recent_fingerprints[-12:]
+        if len(self._recent_fingerprints) > self._window_size:
+            self._recent_fingerprints = self._recent_fingerprints[-self._window_size :]
 
         if is_error:
             self._consecutive_errors += 1
         else:
             self._consecutive_errors = 0
 
-        # 1. Identical repeating tool call + identical outcome (even when is_error=False!)
-        tail_n = self._recent_fingerprints[-self.max_identical_calls :]
-        if len(tail_n) == self.max_identical_calls and len(set(tail_n)) == 1:
+        effective_poll = bool(is_poll or (name in self.poll_tools)) and not is_error
+        ident_limit = self.max_poll_identical_calls if effective_poll else self.max_identical_calls
+
+        # 1. Identical repeating tool call + identical outcome (bounded higher for non-error polling tools)
+        tail_n = self._recent_fingerprints[-ident_limit:]
+        if len(tail_n) == ident_limit and len(set(tail_n)) == 1:
             return (
-                f"CIRCUIT_BREAKER (identical_loop): `{name}` repeated {self.max_identical_calls}x with identical "
+                f"CIRCUIT_BREAKER (identical_loop): `{name}` repeated {ident_limit}x with identical "
                 "arguments and outcome. Stop retrying the same call and change strategy or report a blocker receipt.",
                 True,
             )
 
-        # 2. Alternating A -> B -> A -> B ping-pong non-progress loop
-        if len(self._recent_fingerprints) >= 4:
-            a1, b1, a2, b2 = self._recent_fingerprints[-4:]
-            if a1 == a2 and b1 == b2 and a1 != b1:
-                return (
-                    f"CIRCUIT_BREAKER (ping_pong_loop): Alternating repeating calls (`{a1.split(':')[0]}` <-> "
-                    f"`{b1.split(':')[0]}`) made zero observable progress. Break the cycle and conclude or escalate.",
-                    True,
-                )
+        # 2. General repeating cycle of period k = 2..len//2 (A->B->A->B, A->B->C->A->B->C, ...)
+        cyc_msg, cyc_halt = self._detect_repeating_cycle()
+        if cyc_halt:
+            return cyc_msg, True
 
         # 3. Sustained consecutive error storm across tools
         if self._consecutive_errors >= self.max_consecutive_errors:
@@ -240,7 +354,18 @@ class ProgressCircuitBreaker:
                 True,
             )
 
-        # Gentle warning when an identical call happens twice in a row
+        # 4. Gentle warning for repeated identical poll calls below max_poll_identical_calls
+        if effective_poll:
+            poll_tail = self._recent_fingerprints[-self.max_identical_calls :]
+            if len(poll_tail) == self.max_identical_calls and len(set(poll_tail)) == 1:
+                return (
+                    f"CIRCUIT_BREAKER_WARNING (poll_in_progress): `{name}` returned unchanged status "
+                    f"(will hard-halt at {ident_limit} consecutive identical polls).",
+                    False,
+                )
+            return None, False
+
+        # 5. Gentle warning when an identical non-poll call happens twice in a row
         if len(self._recent_fingerprints) >= 2 and self._recent_fingerprints[-1] == self._recent_fingerprints[-2]:
             return (
                 f"CIRCUIT_BREAKER_WARNING (non_progress): `{name}` returned the exact same output twice in a row; "
@@ -256,6 +381,8 @@ __all__ = [
     "FoldDecision",
     "MODEL_CONTEXT_WINDOWS",
     "ProgressCircuitBreaker",
+    "estimate_distill_cost_usd",
+    "estimate_expected_remaining_calls",
     "evaluate_boundary_breakeven",
     "evaluate_context_pressure",
     "get_model_context_window",

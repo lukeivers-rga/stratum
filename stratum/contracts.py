@@ -235,6 +235,14 @@ class StackNode:
     attached_note_ids: list[str] = field(default_factory=list)
     domain_scope: str = "general"
     ephemeral: bool = False
+    last_input_tokens: int = 0
+    last_cached_tokens: int = 0
+    base_overhead_tokens: int = 0
+    observed_input_tokens: int = 0
+    observed_cached_tokens: int = 0
+    observed_cacheable_tokens: int = 0
+    observed_prefix_cached_tokens: int = 0
+    observed_model_calls: int = 0
     last_active_at: str = field(default_factory=now_iso_utc)
 
     def escalate_taint(self, tier: TrustTier | int, source: str = "") -> TrustTier:
@@ -299,6 +307,65 @@ class StackNode:
     def est_active_tokens(self) -> int:
         return _estimate_json_tokens(self.seed_steps) + _estimate_json_tokens(self.steps)
 
+    def est_steps_tokens(self) -> int:
+        return _estimate_json_tokens(self.steps)
+
+    def active_working_tokens(self) -> int:
+        """Return provider-measured working context tokens when available, else char/4 estimate."""
+        if self.last_input_tokens > 0:
+            return int(self.last_input_tokens)
+        return self.est_active_tokens()
+
+    def active_foldable_tokens(self) -> int:
+        """Return provider-measured foldable `steps` tokens (excluding fixed prefix overhead) when available."""
+        if self.last_input_tokens > 0:
+            if self.base_overhead_tokens > 0 and self.last_input_tokens > self.base_overhead_tokens:
+                return int(self.last_input_tokens - self.base_overhead_tokens)
+            return int(self.last_input_tokens)
+        return self.est_steps_tokens() if self.steps else self.est_active_tokens()
+
+    def observed_cached_share(self) -> float | None:
+        """Return observed prefix KV-cache hit share in [0.0, 1.0], or None before first warm measurement."""
+        if self.observed_cacheable_tokens > 0:
+            return max(0.0, min(1.0, self.observed_prefix_cached_tokens / float(self.observed_cacheable_tokens)))
+        if self.observed_input_tokens > 0 and self.observed_cached_tokens > 0:
+            return max(0.0, min(1.0, self.observed_cached_tokens / float(self.observed_input_tokens)))
+        if self.last_input_tokens > 0 and self.last_cached_tokens > 0:
+            return max(0.0, min(1.0, self.last_cached_tokens / float(self.last_input_tokens)))
+        return None
+
+    def record_provider_usage(
+        self,
+        *,
+        last_input_tokens: int = 0,
+        last_cached_tokens: int = 0,
+        total_input_tokens: int = 0,
+        total_cached_tokens: int = 0,
+        cacheable_tokens: int = 0,
+        prefix_cached_tokens: int = 0,
+        model_calls: int = 0,
+        base_overhead_tokens: int | None = None,
+    ) -> None:
+        """Update measured provider token usage, prefix cache retention, and call-count telemetry."""
+        if last_input_tokens > 0:
+            self.last_input_tokens = int(last_input_tokens)
+            self.last_cached_tokens = max(0, min(int(last_cached_tokens), self.last_input_tokens))
+        if base_overhead_tokens is not None and int(base_overhead_tokens) > 0:
+            self.base_overhead_tokens = int(base_overhead_tokens)
+        if total_input_tokens > 0:
+            self.observed_input_tokens += int(total_input_tokens)
+            self.observed_cached_tokens += max(0, min(int(total_cached_tokens), int(total_input_tokens)))
+        if cacheable_tokens > 0:
+            self.observed_cacheable_tokens += int(cacheable_tokens)
+            self.observed_prefix_cached_tokens += max(0, min(int(prefix_cached_tokens), int(cacheable_tokens)))
+        if model_calls > 0:
+            self.observed_model_calls += int(model_calls)
+
+    def reset_measured_working_tokens(self) -> None:
+        """Clear stale working-token measurement after a fold replaces `steps`."""
+        self.last_input_tokens = 0
+        self.last_cached_tokens = 0
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "node_id": self.node_id,
@@ -335,6 +402,14 @@ class StackNode:
             "attached_note_ids": list(self.attached_note_ids),
             "domain_scope": self.domain_scope,
             "ephemeral": self.ephemeral,
+            "last_input_tokens": self.last_input_tokens,
+            "last_cached_tokens": self.last_cached_tokens,
+            "base_overhead_tokens": self.base_overhead_tokens,
+            "observed_input_tokens": self.observed_input_tokens,
+            "observed_cached_tokens": self.observed_cached_tokens,
+            "observed_cacheable_tokens": self.observed_cacheable_tokens,
+            "observed_prefix_cached_tokens": self.observed_prefix_cached_tokens,
+            "observed_model_calls": self.observed_model_calls,
             "last_active_at": self.last_active_at,
         }
 
@@ -399,6 +474,14 @@ class StackNode:
             attached_note_ids=[str(x) for x in data.get("attached_note_ids", []) if str(x).strip()],
             domain_scope=re.sub(r"[^a-z0-9_-]+", "_", str(data.get("domain_scope") or "general").strip().lower()).strip("_") or "general",
             ephemeral=bool(data.get("ephemeral", False)),
+            last_input_tokens=max(0, int(data.get("last_input_tokens", 0) or 0)),
+            last_cached_tokens=max(0, int(data.get("last_cached_tokens", 0) or 0)),
+            base_overhead_tokens=max(0, int(data.get("base_overhead_tokens", 0) or 0)),
+            observed_input_tokens=max(0, int(data.get("observed_input_tokens", 0) or 0)),
+            observed_cached_tokens=max(0, int(data.get("observed_cached_tokens", 0) or 0)),
+            observed_cacheable_tokens=max(0, int(data.get("observed_cacheable_tokens", 0) or 0)),
+            observed_prefix_cached_tokens=max(0, int(data.get("observed_prefix_cached_tokens", 0) or 0)),
+            observed_model_calls=max(0, int(data.get("observed_model_calls", 0) or 0)),
             last_active_at=str(data.get("last_active_at") or data.get("last_updated") or now_iso_utc()),
         )
 

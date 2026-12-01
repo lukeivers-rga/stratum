@@ -48,7 +48,12 @@ from stratum.engine import (
     make_model_output_step,
     make_user_step,
 )
-from stratum.fold_physics import should_fold_for_physics
+from stratum.fold_physics import (
+    FoldDecision,
+    estimate_expected_remaining_calls,
+    get_model_context_window,
+    should_fold_for_physics,
+)
 from stratum.folding import AgentLoopRunner, AgentRunResult, DistillerFn, PhaseFoldingController
 from stratum.fs_atomic import atomic_write_json, atomic_write_text
 from stratum.media import (
@@ -381,6 +386,169 @@ def classify_running_overlap(user_text: str, running_node: StackNode) -> bool:
     return len(q_words & n_words) >= 2
 
 HEAVY_TOOL_TRACE_TOKENS = 3500
+_INTERNAL_USER_STEP_PREFIXES = (
+    "[Mid-Stream User Steering]:",
+    "[Continuation]:",
+    "[Budget notice:",
+    "MECHANICAL_GATE_FAILED:",
+    "[Phase boundary fold",
+)
+
+
+def _is_turn_entry_user_step(step: dict[str, Any]) -> bool:
+    if not isinstance(step, dict) or step.get("type") not in ("user_input", "user"):
+        return False
+    txt = extract_text_from_content(step.get("content")).lstrip()
+    return not txt.startswith(_INTERNAL_USER_STEP_PREFIXES)
+
+
+def _has_balanced_tool_calls(steps: list[dict[str, Any]]) -> bool:
+    call_ids: set[str] = set()
+    result_ids: set[str] = set()
+    for st in steps:
+        if not isinstance(st, dict):
+            continue
+        stype = st.get("type")
+        if stype == "function_call":
+            cid = str(st.get("id") or "")
+            if cid:
+                call_ids.add(cid)
+        elif stype == "function_result":
+            cid = str(st.get("call_id") or "")
+            if not cid or cid not in call_ids:
+                return False
+            result_ids.add(cid)
+    return call_ids == result_ids
+
+
+def _select_safe_recent_tail(steps: list[dict[str, Any]], tail_cap: int) -> list[dict[str, Any]]:
+    """Select a recent turn tail that never splits a function_call/function_result pair."""
+    if not steps:
+        return []
+    last_u = next((i for i in range(len(steps) - 1, -1, -1) if _is_turn_entry_user_step(steps[i])), None)
+    if last_u is None:
+        return []
+    cand = steps[last_u:]
+    if _has_balanced_tool_calls(cand) and estimate_tokens(json.dumps(cand)) <= tail_cap:
+        return cand
+    last_out = next(
+        (st for st in reversed(cand[1:]) if isinstance(st, dict) and st.get("type") == "model_output"),
+        None,
+    )
+    compact = [cand[0], last_out] if last_out is not None else [cand[0]]
+    if estimate_tokens(json.dumps(compact)) <= tail_cap:
+        return compact
+    return []
+
+
+def _slice_fast_prefix_steps(steps: list[dict[str, Any]], limit: int = 4) -> list[dict[str, Any]]:
+    """Slice recent steps for fast tier starting at a clean user turn boundary."""
+    if not steps:
+        return []
+    tail = steps[-max(1, int(limit)) :]
+    first_u = next((i for i, st in enumerate(tail) if _is_turn_entry_user_step(st)), None)
+    if first_u is None:
+        return []
+    sliced = tail[first_u:]
+    return sliced if _has_balanced_tool_calls(sliced) else []
+
+
+def _strip_media_from_step(step: dict[str, Any]) -> dict[str, Any]:
+    content = step.get("content")
+    if not isinstance(content, list):
+        return step
+    has_media = any(isinstance(b, dict) and b.get("type") in ("image", "document") for b in content)
+    if not has_media:
+        return step
+    kept = [b for b in content if not (isinstance(b, dict) and b.get("type") in ("image", "document"))]
+    if not kept:
+        kept = [{"type": "text", "text": "[Attached media omitted from persisted history]"}]
+    cloned = copy.deepcopy(step)
+    cloned["content"] = kept
+    return cloned
+
+
+def _prepare_warm_turn_steps(
+    phase_steps: list[dict[str, Any]],
+    *,
+    reply_text: str,
+    raw_reply: str,
+) -> list[dict[str, Any]]:
+    """Clone raw turn steps for append-only inter-turn KV-cache warmth without mutating prefix steps."""
+    out = [_strip_media_from_step(copy.deepcopy(st)) for st in phase_steps if isinstance(st, dict)]
+    if not out:
+        return out
+    if reply_text and reply_text != raw_reply and out[-1].get("type") == "model_output":
+        out[-1] = make_model_output_step(reply_text)
+    elif reply_text and out[-1].get("type") != "model_output":
+        out.append(make_model_output_step(reply_text))
+    return out
+
+
+def _find_turn_step_slice(steps: list[dict[str, Any]], user_text: str) -> tuple[int, int] | None:
+    """Locate the `[start, end)` slice for a user turn across either compact or warm multi-hop steps."""
+    for i in range(len(steps) - 1, -1, -1):
+        st = steps[i]
+        if not _is_turn_entry_user_step(st):
+            continue
+        txt = extract_text_from_content(st.get("content"))
+        if txt == user_text or txt.endswith(f"\n\n---\n\n{user_text}") or txt.endswith(f"\n\n{user_text}"):
+            end_i = next(
+                (j for j in range(i + 1, len(steps)) if _is_turn_entry_user_step(steps[j])),
+                len(steps),
+            )
+            return i, end_i
+    return None
+
+
+def _scrub_step_payload(
+    st: dict[str, Any],
+    *,
+    matches: Callable[[str], bool],
+    note_id: str,
+) -> bool:
+    """Scrub matching terms across user/assistant content, tool results, tool args, and thoughts."""
+    hit = False
+    txt = extract_text_from_content(st.get("content"))
+    if txt and (matches(txt) or (note_id and note_id in txt)):
+        st["content"] = [{"type": "text", "text": "[Forgotten by user]"}]
+        hit = True
+    res_txt = extract_text_from_content(st.get("result"))
+    if res_txt and (matches(res_txt) or (note_id and note_id in res_txt)):
+        st["result"] = [{"type": "text", "text": "[Forgotten by user]"}]
+        hit = True
+    if st.get("type") == "function_call" and st.get("arguments") is not None:
+        args_blob = json.dumps(st.get("arguments"), ensure_ascii=False)
+        if matches(args_blob) or (note_id and note_id in args_blob):
+            st["arguments"] = {"redacted": "[Forgotten by user]"}
+            hit = True
+    sum_txt = extract_text_from_content(st.get("summary"))
+    if sum_txt and (matches(sum_txt) or (note_id and note_id in sum_txt)):
+        st["summary"] = [{"type": "text", "text": "[Forgotten by user]"}]
+        st.pop("signature", None)
+        hit = True
+    return hit
+
+
+def _build_deterministic_turn_receipt(
+    run_result: AgentRunResult,
+    tools: WorkspaceTools | None,
+) -> str:
+    """Build a $0 deterministic turn receipt summarizing tool activity without invoking a distiller."""
+    if run_result.tool_calls == 0:
+        return ""
+    lines: list[str] = ["[Turn Receipt]"]
+    if tools is not None and tools.read_ledger:
+        lines.append("- Files read: " + ", ".join(f"`{p}`" for p in sorted(tools.read_ledger)[:12]))
+    if tools is not None and tools.edited_files:
+        lines.append("- Files modified: " + ", ".join(f"`{p}`" for p in sorted(tools.edited_files)))
+    if tools is not None and tools.commands_executed:
+        cmds = [f"`{c['command']}` (exit={c.get('exit_code')})" for c in tools.commands_executed[-6:]]
+        lines.append("- Commands: " + "; ".join(cmds))
+    if tools is not None and tools.urls_cited:
+        lines.append("- URLs cited: " + ", ".join(tools.urls_cited[:6]))
+    return "\n".join(lines) if len(lines) > 1 else ""
+
 
 def _build_turn_receipt(
     run_result: AgentRunResult,
@@ -398,18 +566,7 @@ def _build_turn_receipt(
         )
         res = distiller("Turn tool trace receipt", "heavy_tool_trace", trace_blob)
         return f"[Turn Tool Receipt (distilled)]\n{res.summary_text.strip()}", res.cost_usd
-
-    lines: list[str] = ["[Turn Receipt]"]
-    if tools is not None and tools.read_ledger:
-        lines.append("- Files read: " + ", ".join(f"`{p}`" for p in sorted(tools.read_ledger)[:12]))
-    if tools is not None and tools.edited_files:
-        lines.append("- Files modified: " + ", ".join(f"`{p}`" for p in sorted(tools.edited_files)))
-    if tools is not None and tools.commands_executed:
-        cmds = [f"`{c['command']}` (exit={c.get('exit_code')})" for c in tools.commands_executed[-6:]]
-        lines.append("- Commands: " + "; ".join(cmds))
-    if tools is not None and tools.urls_cited:
-        lines.append("- URLs cited: " + ", ".join(tools.urls_cited[:6]))
-    return ("\n".join(lines) if len(lines) > 1 else ""), 0.0
+    return _build_deterministic_turn_receipt(run_result, tools), 0.0
 
 class PermanentThreadEngine:
     """Infinite permanent conversation engine backed by composable `StackNode` contexts."""
@@ -420,6 +577,7 @@ class PermanentThreadEngine:
         *,
         fold_tokens: int | None = None,
         distiller: DistillerFn | None = None,
+        distiller_model: str = "",
         topic_router: TopicRouterFn | None = None,
         bridge_recent_turns: int = 4,
     ) -> None:
@@ -431,6 +589,9 @@ class PermanentThreadEngine:
         self.graph_index_path = self.state_dir / "graph_index.json"
         self.fold_tokens: int | None = int(fold_tokens) if fold_tokens is not None else None
         self.distiller = distiller
+        self.distiller_model: str = str(
+            distiller_model or getattr(distiller, "distiller_model", "") or DEFAULT_DISTILLER_MODEL
+        )
         self.topic_router = topic_router
         self.bridge_recent_turns = int(bridge_recent_turns)
 
@@ -716,7 +877,10 @@ class PermanentThreadEngine:
             raw_reply = ""
         self._emit_turn_deltas_if_needed(on_event, seen_text, run_res.last_response_steps, raw_reply)
         trace_path = self._archive_trace(topic.node_id, turn_id, run_res.trace_entries)
-        turn_receipt, receipt_cost = _build_turn_receipt(run_res, tools, self.distiller)
+        if self.fold_tokens is None:
+            turn_receipt, receipt_cost = _build_deterministic_turn_receipt(run_res, tools), 0.0
+        else:
+            turn_receipt, receipt_cost = _build_turn_receipt(run_res, tools, self.distiller)
         reply_text, review_verdict, review_cost, review_ms = self._run_post_draft_checks(
             rid=rid, turn_id=turn_id, topic=topic, user_text=user_text, reply_text=raw_reply,
             turn_receipt=turn_receipt, run_res=run_res, active_skills=active_skills, skill_registry=skill_registry,
@@ -945,16 +1109,13 @@ class PermanentThreadEngine:
 
             moved_steps = False
             if source is not None and user_ev is not None:
-                user_text = user_ev.text
-                for i in range(len(source.steps) - 1, -1, -1):
-                    st = source.steps[i]
-                    if st.get("type") == "user_input" and extract_text_from_content(st.get("content")) == user_text:
-                        end_i = i + 2 if (i + 1 < len(source.steps) and source.steps[i + 1].get("type") == "model_output") else i + 1
-                        sliced = source.steps[i:end_i]
-                        del source.steps[i:end_i]
-                        target.steps.extend(sliced)
-                        moved_steps = True
-                        break
+                found_slice = _find_turn_step_slice(source.steps, user_ev.text)
+                if found_slice is not None:
+                    start_i, end_i = found_slice
+                    sliced = source.steps[start_i:end_i]
+                    del source.steps[start_i:end_i]
+                    target.steps.extend(sliced)
+                    moved_steps = True
                 source.turn_count = max(0, source.turn_count - 1)
                 if not moved_steps and source.fold_count > 0:
                     source.needs_refold = True
@@ -1088,9 +1249,7 @@ class PermanentThreadEngine:
                 dirty = True
         for step_list in (node.seed_steps, node.steps):
             for st in step_list:
-                txt = extract_text_from_content(st.get("content"))
-                if txt and (_matches(txt) or (note_id and note_id in txt)):
-                    st["content"] = [{"type": "text", "text": "[Forgotten by user]"}]
+                if _scrub_step_payload(st, matches=_matches, note_id=note_id):
                     node.needs_refold = True
                     dirty = True
         if dirty:
@@ -1563,6 +1722,41 @@ class PermanentThreadEngine:
             refs.update(self.nodes.keys())
         return refs
 
+    def evaluate_topic_fold_decision(
+        self,
+        topic: StackNode,
+        *,
+        model: str = DEFAULT_MODEL,
+        provider: str = "gemini",
+        distiller_model: str = "",
+    ) -> tuple[FoldDecision, list[dict[str, Any]]]:
+        """Evaluate physics-grounded boundary fold decision using measured usage, tail size, and call rate."""
+        working_tok = topic.active_working_tokens()
+        fold_tok = topic.active_foldable_tokens()
+        win = max(4096, get_model_context_window(model, provider))
+        tail_cap = max(2000, (self.fold_tokens or (win // 10)) // 4)
+        recent_tail = _select_safe_recent_tail(topic.steps, tail_cap)
+        tail_tok = estimate_tokens(json.dumps(recent_tail)) if recent_tail else 0
+        expected_calls = estimate_expected_remaining_calls(
+            topic.observed_model_calls,
+            topic.turn_count,
+            remaining_turns=3,
+        )
+        eff_dmodel = str(distiller_model or self.distiller_model or DEFAULT_DISTILLER_MODEL)
+        dec = should_fold_for_physics(
+            working_tokens=working_tok,
+            fold_tokens=fold_tok,
+            model=model,
+            provider=provider,
+            at_natural_boundary=True,
+            recent_tail_tokens=tail_tok,
+            expected_calls=expected_calls,
+            observed_cached_share=topic.observed_cached_share(),
+            distiller_model=eff_dmodel,
+            explicit_token_override=self.fold_tokens,
+        )
+        return dec, recent_tail
+
     def _fold_topic_if_needed(
         self,
         topic: StackNode,
@@ -1574,14 +1768,7 @@ class PermanentThreadEngine:
     ) -> tuple[bool, float]:
         if len(topic.steps) < 4:
             return False, 0.0
-        working_tok = topic.est_active_tokens()
-        dec = should_fold_for_physics(
-            working_tokens=working_tok,
-            model=model,
-            provider=provider,
-            at_natural_boundary=True,
-            explicit_token_override=self.fold_tokens,
-        )
+        dec, recent_tail = self.evaluate_topic_fold_decision(topic, model=model, provider=provider)
         if not dec.should_fold:
             return False, 0.0
 
@@ -1600,7 +1787,8 @@ class PermanentThreadEngine:
             controller.phase_steps.append(st)
         res = controller.fold_now(
             new_phase="active_topic",
-            reason=f"topic `{topic.node_id}` {dec.reason} ({working_tok} tok / {dec.context_window} window)",
+            reason=f"topic `{topic.node_id}` {dec.reason} ({dec.working_tokens} tok / {dec.context_window} window)",
+            source_tokens_override=topic.active_foldable_tokens(),
         )
         if getattr(res, "aborted_inflation", False):
             return False, res.cost_usd
@@ -1623,10 +1811,6 @@ class PermanentThreadEngine:
                 "provenance": int(topic.taint_level),
                 "text": res.summary_text[:3500],
             })
-        recent_tail = topic.steps[-2:] if len(topic.steps) >= 2 else []
-        tail_cap = max(2000, (self.fold_tokens or (dec.context_window // 10)) // 4)
-        if recent_tail and estimate_tokens(json.dumps(recent_tail)) > tail_cap:
-            recent_tail = []
         if int(topic.taint_level) >= int(TrustTier.T3_EXTERNAL_UNTRUSTED):
             body_block = make_nonce_envelope(
                 "archived_data",
@@ -1639,6 +1823,7 @@ class PermanentThreadEngine:
             ckpt_text = f"[Lossless Topic Checkpoint #{topic.fold_count} for `{topic.node_id}`]\n{res.summary_text}"
         checkpoint_step = make_user_step(ckpt_text)
         topic.steps = [checkpoint_step, make_model_output_step("Topic checkpoint loaded."), *recent_tail]
+        topic.reset_measured_working_tokens()
         topic.last_active_at = now_iso_utc()
         self.save_topic(topic)
         return True, res.cost_usd
@@ -1760,6 +1945,70 @@ class PermanentThreadEngine:
             else None
         )
         thought_text, workstream_steps, previewable_files = self._extract_durable_artifacts(run_res, tools, turn_changes)
+        self._append_turn_timeline_events(
+            turn_id=turn_id, run_id=run_id, topic=topic, user_text=user_text,
+            user_constraints=user_constraints, reply_text=reply_text,
+            original_draft=original_draft, review_verdict=review_verdict,
+            trace_path=trace_path, execution_tier=execution_tier,
+            provenance=provenance, turn_changes=turn_changes,
+            thought_text=thought_text, workstream_steps=workstream_steps,
+            previewable_files=previewable_files, run_res=run_res,
+        )
+        had_prior_steps = bool(topic.steps)
+        preserve_warm = (
+            self.fold_tokens is None
+            and run_res is not None
+            and bool(run_res.phase_steps)
+            and run_res.halt_reason != "safety_rejected"
+        )
+        if preserve_warm and run_res is not None:
+            topic.steps.extend(
+                _prepare_warm_turn_steps(run_res.phase_steps, reply_text=reply_text, raw_reply=original_draft)
+            )
+        else:
+            stored_reply = f"{turn_receipt}\n\n{reply_text}".strip() if turn_receipt else reply_text
+            topic.steps.append(make_user_step(user_text))
+            topic.steps.append(make_model_output_step(stored_reply))
+        self._record_topic_provider_usage(
+            topic,
+            run_res=run_res,
+            preserve_warm=preserve_warm,
+            had_prior_steps=had_prior_steps,
+        )
+        sync_node_projections(self.events, self.nodes)
+        if tools is not None:
+            for rel, meta in tools.read_ledger.items():
+                topic.read_ledger[rel] = dict(meta)
+            for mod in sorted(tools.edited_files):
+                if mod not in topic.modified_files:
+                    topic.modified_files.append(mod)
+        for kw in _WORD_RE.findall(user_text.lower()):
+            if kw not in _STOPWORDS and kw not in topic.keywords and len(topic.keywords) < 30:
+                topic.keywords.append(kw)
+        topic.last_active_at = now_iso_utc()
+        self.save_topic(topic)
+        return turn_changes
+
+    def _append_turn_timeline_events(
+        self,
+        *,
+        turn_id: int,
+        run_id: str,
+        topic: StackNode,
+        user_text: str,
+        user_constraints: list[str],
+        reply_text: str,
+        original_draft: str,
+        review_verdict: ReviewVerdict | None,
+        trace_path: str,
+        execution_tier: str,
+        provenance: TrustTier,
+        turn_changes: dict[str, Any] | None,
+        thought_text: str,
+        workstream_steps: list[dict[str, Any]],
+        previewable_files: list[str],
+        run_res: AgentRunResult | None,
+    ) -> None:
         parent_nid = topic.parent_ids[0] if topic.parent_ids else ""
         self.append_event(TimelineEvent(
             turn_id=turn_id,
@@ -1799,22 +2048,40 @@ class PermanentThreadEngine:
             previewable_files=previewable_files,
             truncated=bool(run_res.truncated) if run_res is not None else False,
         ))
-        stored_reply = f"{turn_receipt}\n\n{reply_text}".strip() if turn_receipt else reply_text
-        topic.steps.append(make_user_step(user_text))
-        topic.steps.append(make_model_output_step(stored_reply))
-        sync_node_projections(self.events, self.nodes)
-        if tools is not None:
-            for rel, meta in tools.read_ledger.items():
-                topic.read_ledger[rel] = dict(meta)
-            for mod in sorted(tools.edited_files):
-                if mod not in topic.modified_files:
-                    topic.modified_files.append(mod)
-        for kw in _WORD_RE.findall(user_text.lower()):
-            if kw not in _STOPWORDS and kw not in topic.keywords and len(topic.keywords) < 30:
-                topic.keywords.append(kw)
-        topic.last_active_at = now_iso_utc()
-        self.save_topic(topic)
-        return turn_changes
+
+    @staticmethod
+    def _record_topic_provider_usage(
+        topic: StackNode,
+        *,
+        run_res: AgentRunResult | None,
+        preserve_warm: bool,
+        had_prior_steps: bool,
+    ) -> None:
+        if run_res is None:
+            return
+        last_in = 0
+        last_cached = 0
+        base_overhead: int | None = None
+        if preserve_warm and run_res.last_usage.total_input_tokens > 0:
+            last_in = int(run_res.last_usage.total_input_tokens) + int(run_res.last_usage.total_output_tokens)
+            last_cached = int(run_res.last_usage.total_cached_tokens)
+            if not had_prior_steps and topic.base_overhead_tokens == 0 and run_res.hop_timings and run_res.phase_steps:
+                first_in = int(run_res.hop_timings[0].input_tokens)
+                entry_est = estimate_tokens(json.dumps(run_res.phase_steps[0]))
+                if first_in > entry_est:
+                    base_overhead = first_in - entry_est
+        elif not preserve_warm:
+            topic.reset_measured_working_tokens()
+        topic.record_provider_usage(
+            last_input_tokens=last_in,
+            last_cached_tokens=last_cached,
+            total_input_tokens=run_res.total_input_tokens,
+            total_cached_tokens=run_res.total_cached_tokens,
+            cacheable_tokens=int(run_res.folding_stats.get("observed_cacheable_tokens", 0) or 0),
+            prefix_cached_tokens=int(run_res.folding_stats.get("observed_prefix_cached_tokens", 0) or 0),
+            model_calls=len(run_res.hop_timings) or run_res.steps,
+            base_overhead_tokens=base_overhead,
+        )
 
 
     def _emit_turn_deltas_if_needed(
@@ -2130,7 +2397,7 @@ class PermanentThreadEngine:
         )
         skills_block = render_active_skills_block(active_skills, turn_id=turn_id)
         if execution_tier == "fast":
-            base_prefix = [*topic.seed_steps, *topic.steps[-4:]]
+            base_prefix = [*topic.seed_steps, *_slice_fast_prefix_steps(topic.steps, limit=4)]
             media_notice = MEDIA_DATA_FRAMING_NOTICE if media_blocks else ""
             fast_body = "\n\n".join(p for p in (recall_block, media_notice, prompt_user_text) if p and p.strip())
             turn_entry = make_user_step(fast_body, media_blocks=media_blocks)
@@ -2225,7 +2492,10 @@ class PermanentThreadEngine:
             disable_web_search=disable_web_search,
         )
         emit_event(on_event, "stage_started", run_id=rid, stage_id="stage_1", node_id=topic.node_id, turn_id=turn_id)
-        run_res = runner.run_turn(base_prefix, turn_entry, task_prompt=user_text, prior_read_ledger=topic.read_ledger, on_event=_tap if on_event is not None else None)
+        run_res = runner.run_turn(
+            base_prefix, turn_entry, task_prompt=user_text, prior_read_ledger=topic.read_ledger,
+            prior_prefix_tokens=topic.last_input_tokens, on_event=_tap if on_event is not None else None,
+        )
         emit_event(on_event, "stage_completed", run_id=rid, stage_id="stage_1", node_id=topic.node_id, halt_reason=run_res.halt_reason)
         return run_res, working_tokens, bridge_tokens, folded, distill_cost, seen_text
 
@@ -2360,7 +2630,7 @@ class PermanentThreadEngine:
         if not folded:
             post_folded, post_dcost = self._fold_topic_if_needed(
                 topic, memory_store=memory_store, thread_id=thread_id,
-                model=model or DEFAULT_DISTILLER_MODEL, provider=provider,
+                model=model or DEFAULT_MODEL, provider=provider,
             )
             folded = post_folded
             if post_folded:

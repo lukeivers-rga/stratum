@@ -55,7 +55,37 @@ MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
         "input_cached": 0.03,
         "output_and_thought": 2.50,
     },
-    # Anthropic Messages API standard rates (prompt cache read 90% off, write 1.25x)
+    # Anthropic Messages API standard rates (prompt cache write 1.25x, read 90-95% off)
+    "claude-opus-5-5": {
+        "input_uncached": 4.00,
+        "input_cached": 0.20,
+        "input_cache_write": 5.00,
+        "output_and_thought": 20.00,
+    },
+    "claude-sonnet-5-5": {
+        "input_uncached": 2.00,
+        "input_cached": 0.20,
+        "input_cache_write": 2.50,
+        "output_and_thought": 10.00,
+    },
+    "claude-haiku-5-5": {
+        "input_uncached": 0.10,
+        "input_cached": 0.01,
+        "input_cache_write": 0.125,
+        "output_and_thought": 0.50,
+    },
+    "claude-opus-4-6": {
+        "input_uncached": 5.00,
+        "input_cached": 0.50,
+        "input_cache_write": 6.25,
+        "output_and_thought": 25.00,
+    },
+    "claude-sonnet-4-6": {
+        "input_uncached": 3.00,
+        "input_cached": 0.30,
+        "input_cache_write": 3.75,
+        "output_and_thought": 15.00,
+    },
     "claude-sonnet-4-5": {
         "input_uncached": 3.00,
         "input_cached": 0.30,
@@ -217,9 +247,15 @@ def _lookup_model_pricing(model: str, *, provider: str = "") -> dict[str, float]
     bare = m_low.split("/", 1)[-1]
     if bare in MODEL_PRICING_PER_1M:
         return MODEL_PRICING_PER_1M[bare]
-    for known, rates in MODEL_PRICING_PER_1M.items():
+    for known in sorted(MODEL_PRICING_PER_1M, key=len, reverse=True):
         if bare.startswith(known):
-            return rates
+            return MODEL_PRICING_PER_1M[known]
+    if pid == "anthropic" or bare.startswith("claude"):
+        if "opus" in bare:
+            return MODEL_PRICING_PER_1M["claude-opus-5-5"]
+        if "haiku" in bare:
+            return MODEL_PRICING_PER_1M["claude-haiku-5-5"]
+        return MODEL_PRICING_PER_1M["claude-sonnet-5-5"]
     return MODEL_PRICING_PER_1M[DEFAULT_MODEL]
 
 

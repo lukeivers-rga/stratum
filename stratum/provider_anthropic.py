@@ -36,6 +36,40 @@ from stratum.transcript_repair import sanitize_transcript_for_call
 logger = logging.getLogger(__name__)
 
 
+_ANTHROPIC_THINKING_BUDGETS: dict[str, int] = {
+    "low": 2048,
+    "medium": 4096,
+    "high": 16384,
+    "xhigh": 32768,
+}
+_ANTHROPIC_MIN_THINKING_BUDGET = 1024
+_ANTHROPIC_MIN_ANSWER_HEADROOM = 512
+_ANTHROPIC_DEFAULT_ANSWER_HEADROOM = 4096
+
+
+def _anthropic_thinking_config(
+    thinking_level: str,
+    *,
+    default_max_tokens: int,
+    max_output_tokens: int | None = None,
+) -> tuple[dict[str, Any] | None, int]:
+    """Map Stratum `thinking_level` into Anthropic `thinking` config while guaranteeing `max_tokens > budget_tokens`."""
+    level = str(thinking_level or "").strip().lower()
+    explicit_cap = int(max_output_tokens) if (max_output_tokens is not None and int(max_output_tokens) > 0) else None
+    base_max = min(int(default_max_tokens), explicit_cap) if explicit_cap is not None else int(default_max_tokens)
+    desired_budget = _ANTHROPIC_THINKING_BUDGETS.get(level)
+    if desired_budget is None:
+        return None, base_max
+    if explicit_cap is None:
+        eff_max = max(base_max, desired_budget + _ANTHROPIC_DEFAULT_ANSWER_HEADROOM)
+        return {"type": "enabled", "budget_tokens": desired_budget}, eff_max
+    max_allowed_budget = base_max - _ANTHROPIC_MIN_ANSWER_HEADROOM
+    if max_allowed_budget < _ANTHROPIC_MIN_THINKING_BUDGET:
+        return None, base_max
+    budget = min(desired_budget, max_allowed_budget)
+    return {"type": "enabled", "budget_tokens": budget}, base_max
+
+
 def _map_anthropic_stop_reason(raw: Any) -> str:
     clean = str(raw or "").strip().lower()
     if clean == "max_tokens":
@@ -311,15 +345,14 @@ class AnthropicMessagesBackend:
         on_event: EventCallback | None = None,
         max_output_tokens: int | None = None,
     ) -> LLMCallResponse:
-        del thinking_level
         t0 = time.perf_counter()
         safe_base = self._validate_base(self.base_url, resolve_dns=True)
         endpoint = f"{safe_base}/messages" if safe_base.endswith("/v1") else f"{safe_base}/v1/messages"
         clean_steps, _ = sanitize_transcript_for_call(input_steps, target_provider="anthropic")
-        eff_max_tokens = (
-            min(self.max_tokens, int(max_output_tokens))
-            if (max_output_tokens is not None and int(max_output_tokens) > 0)
-            else self.max_tokens
+        thinking_cfg, eff_max_tokens = _anthropic_thinking_config(
+            thinking_level,
+            default_max_tokens=self.max_tokens,
+            max_output_tokens=max_output_tokens,
         )
         payload: dict[str, Any] = {
             "model": model,
@@ -327,6 +360,8 @@ class AnthropicMessagesBackend:
             "messages": _steps_to_anthropic_messages(clean_steps),
             "stream": bool(stream),
         }
+        if thinking_cfg is not None:
+            payload["thinking"] = thinking_cfg
         if system_instruction:
             payload["system"] = [{
                 "type": "text",
