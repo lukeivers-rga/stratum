@@ -37,7 +37,7 @@ def _package_version() -> str:
     if pkg_version:
         return pkg_version
     try:
-        return importlib_metadata.version("stratum-ai")
+        return importlib_metadata.version("stratum-harness")
     except importlib_metadata.PackageNotFoundError:
         return "1.0.0"
 

@@ -59,6 +59,8 @@ def test_oss_foundation_files_and_zero_em_dashes() -> None:
     """Verify Apache-2.0 OSS files, Zone A/B spine docs, retired demos/, and zero em dashes."""
     for name in (
         "LICENSE",
+        "NOTICE",
+        "CODE_OF_CONDUCT.md",
         "SECURITY.md",
         "CONTRIBUTING.md",
         "CHANGELOG.md",
@@ -73,7 +75,10 @@ def test_oss_foundation_files_and_zero_em_dashes() -> None:
         assert "\u2014" not in text, f"Forbidden em dash in {name}"
         assert not re.search(r"/Users/[A-Za-z0-9._-]+", text), f"Personal path leak in {name}"
 
-    assert "Apache License" in (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    license_text = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert "Apache License" in license_text
+    assert "to the following boilerplate notice" not in license_text
+    assert not (REPO_ROOT / "docs" / "oss-harness-source-teardown.md").exists()
     pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'license = "Apache-2.0"' in pyproj
     assert "assets/packs/*.json" in pyproj

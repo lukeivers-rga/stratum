@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a change aligned with Stratum's product invariants (PRODUCT.md)
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What real workflow friction or limitation does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: How does this fit Stratum's zero-dep core, real-physics execution, and local-first architecture?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any trade-offs or simpler approaches you considered.

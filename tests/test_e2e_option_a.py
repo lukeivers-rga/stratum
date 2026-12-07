@@ -82,10 +82,13 @@ def test_option_a_multimodal_paste_drop_picker_inspect_and_privacy_wall(tmp_path
         srv.runtime._update_available = {
             "current_version": "1.0.0",
             "latest_version": "1.2.0",
-            "upgrade_command": "pip install -U stratum-ai",
+            "upgrade_command": "pip install -U git+https://github.com/lukeivers/stratum.git",
         }
         page.click("#btn-folio-refresh")
-        page.wait_for_text("#pref-connection-summary", "Update available: v1.2.0 (pip install -U stratum-ai)")
+        page.wait_for_text(
+            "#pref-connection-summary",
+            "Update available: v1.2.0 (pip install -U git+https://github.com/lukeivers/stratum.git)",
+        )
         assert not page.is_visible("#onboarding-backdrop")
         page.click("#btn-folio-close")
 

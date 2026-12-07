@@ -492,7 +492,8 @@ class GeminiInteractionsClient:
             from google import genai
         except ImportError as exc:
             raise RuntimeError(
-                'Gemini provider requires the optional `google-genai` SDK. Install with: pip install "stratum-ai[gemini]"'
+                'Gemini provider requires the optional `google-genai` SDK. '
+                'Install with: pip install "stratum-harness[gemini]" (or pip install google-genai)'
             ) from exc
 
         self._client = genai.Client(api_key=api_key)

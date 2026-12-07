@@ -75,12 +75,14 @@ jobs:
         run: |
           python -m build --wheel --outdir dist_ci
           python -m venv /tmp/wheel_smoke_venv
-          /tmp/wheel_smoke_venv/bin/pip install dist_ci/*.whl
+          /tmp/wheel_smoke_venv/bin/pip install --no-deps dist_ci/*.whl
           cd /tmp && /tmp/wheel_smoke_venv/bin/python -c '
+          import tomllib
           from pathlib import Path
           import stratum
           from stratum.assets import resolve_asset_dir
-          assert stratum.__version__ == "1.0.0"
+          expected = tomllib.loads((Path("'"$GITHUB_WORKSPACE"'") / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          assert stratum.__version__ == expected, f"{stratum.__version__} != {expected}"
           assert resolve_asset_dir("packs").is_dir()
           assert resolve_asset_dir("prompts").is_dir()
           assert resolve_asset_dir("skills").is_dir()

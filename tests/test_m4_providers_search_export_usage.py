@@ -459,7 +459,8 @@ def test_m4_oss_release_files_ci_and_scrub_helper() -> None:
     ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "pytest -q tests" in ci_txt and "audit-code" in ci_txt and "skills lint" in ci_txt and "\u2014" not in ci_txt
     readme_txt = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert "uvx --from stratum-ai stratum serve" in readme_txt and "Apache License" in readme_txt and "\u2014" not in readme_txt
+    assert "uvx --from git+https://github.com/lukeivers/stratum.git stratum serve" in readme_txt
+    assert "Apache License" in readme_txt and "\u2014" not in readme_txt
     assert "stratum mcp-server" in readme_txt and "mcp-serve`" not in readme_txt
     assert 'version = "1.0.0"' in (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "[REDACTED_SECRET]" in scrub_export_text("leak sk-1234567890abcdef123456")

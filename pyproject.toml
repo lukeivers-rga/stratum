@@ -3,13 +3,13 @@ requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "stratum-ai"
+name = "stratum-harness"
 version = "1.0.0"
 description = "Stratum: local-first, multi-provider AI workspace and context-stack agent harness with lossless phase folding, mechanical AST gates, OS sandboxing, git-native rollback, and permanent threads."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 authors = [
     { name = "Stratum Contributors" },
 ]

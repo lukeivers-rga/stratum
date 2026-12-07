@@ -31,7 +31,7 @@ def test_optional_google_genai_raises_clear_install_hint_when_missing(monkeypatc
         return real_import(name, globals_dict, locals_dict, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", _blocking_import)
-    with pytest.raises(RuntimeError, match=r'pip install "stratum-ai\[gemini\]"'):
+    with pytest.raises(RuntimeError, match=r'pip install "stratum-harness\[gemini\]"'):
         GeminiInteractionsClient("dummy-key")
 
 

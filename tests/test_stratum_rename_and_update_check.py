@@ -16,7 +16,8 @@ import stratum
 from stratum import secrets as secrets_mod
 from stratum.server import HarnessServerState
 from stratum.update_check import (
-    PYPI_UPDATE_URL,
+    RELEASE_UPDATE_URL,
+    UPGRADE_COMMAND,
     UPDATE_CACHE_FILENAME,
     check_for_update,
     is_newer_version,
@@ -133,7 +134,7 @@ def test_opt_out_pypi_update_check_security_cache_and_silence(
     assert res1 == {
         "current_version": "1.0.0",
         "latest_version": "1.2.0",
-        "upgrade_command": "pip install -U stratum-ai",
+        "upgrade_command": UPGRADE_COMMAND,
     }
     assert calls["n"] == 1
     cache_fp = cfg / UPDATE_CACHE_FILENAME
@@ -147,16 +148,45 @@ def test_opt_out_pypi_update_check_security_cache_and_silence(
     # Up-to-date current version returns None even with cached 1.2.0
     assert check_for_update(current_version="1.2.0", config_dir=cfg, now=10_000.0 + 3600.0, fetcher=_counting_fetcher) is None
 
-    # 3. Real _fetch_latest_pypi_version blocks redirects and fails silently on 404/network error
+    # 3. Real _fetch_latest_release_version parses GitHub Releases, skips drafts/prereleases, and blocks redirects/404s
     import stratum.update_check as uc_mod
+
+    class _ReleasePayloadOpener:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+
+        def open(self, req: Any, timeout: float = 2.0) -> Any:
+            assert req.full_url == RELEASE_UPDATE_URL and timeout == 2.0
+            return io.BytesIO(json.dumps(self._payload).encode("utf-8"))
+
+    monkeypatch.setattr(
+        uc_mod.urllib.request,
+        "build_opener",
+        lambda *_a: _ReleasePayloadOpener({"tag_name": "v1.3.0", "draft": False, "prerelease": False}),
+    )
+    assert uc_mod._fetch_latest_release_version("1.0.0") == "1.3.0"
+
+    monkeypatch.setattr(
+        uc_mod.urllib.request,
+        "build_opener",
+        lambda *_a: _ReleasePayloadOpener({"tag_name": "v1.4.0", "draft": True, "prerelease": False}),
+    )
+    assert uc_mod._fetch_latest_release_version("1.0.0") is None
+
+    monkeypatch.setattr(
+        uc_mod.urllib.request,
+        "build_opener",
+        lambda *_a: _ReleasePayloadOpener({"tag_name": "v1.4.0", "draft": False, "prerelease": True}),
+    )
+    assert uc_mod._fetch_latest_release_version("1.0.0") is None
 
     class _RedirectOpener:
         def open(self, req: Any, timeout: float = 2.0) -> Any:
-            assert req.full_url == PYPI_UPDATE_URL and timeout == 2.0
+            assert req.full_url == RELEASE_UPDATE_URL and timeout == 2.0
             raise urllib.error.HTTPError(req.full_url, 302, "Redirect blocked", {}, io.BytesIO(b""))
 
     monkeypatch.setattr(uc_mod.urllib.request, "build_opener", lambda *_a: _RedirectOpener())
-    assert uc_mod._fetch_latest_pypi_version("1.0.0") is None
+    assert uc_mod._fetch_latest_release_version("1.0.0") is None
 
     class _NotFoundOpener:
         def open(self, req: Any, timeout: float = 2.0) -> Any:
@@ -164,7 +194,7 @@ def test_opt_out_pypi_update_check_security_cache_and_silence(
             raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b""))
 
     monkeypatch.setattr(uc_mod.urllib.request, "build_opener", lambda *_a: _NotFoundOpener())
-    assert uc_mod._fetch_latest_pypi_version("1.0.0") is None
+    assert uc_mod._fetch_latest_release_version("1.0.0") is None
 
     # 4. HarnessServerState exposes update_available=None cleanly in snapshot_state with 0 network calls when backend_factory set
     ws = tmp_path / "ws"

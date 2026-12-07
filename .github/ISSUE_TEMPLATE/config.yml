@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/lukeivers/stratum/security/advisories/new
+    about: Privately report security issues without opening a public issue.

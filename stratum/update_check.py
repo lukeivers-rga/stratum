@@ -1,4 +1,4 @@
-"""Opt-out non-blocking PyPI update check for `stratum-ai` (0Hz calm, 0 telemetry, 0 redirects)."""
+"""Opt-out non-blocking GitHub Releases update check for Stratum (0Hz calm, 0 telemetry, 0 redirects)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,6 @@ import re
 import time
 import urllib.error
 import urllib.request
-import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -17,7 +16,8 @@ from stratum.security import is_within as _is_within
 
 logger = logging.getLogger(__name__)
 
-PYPI_UPDATE_URL = "https://pypi.org/pypi/stratum-ai/json"
+RELEASE_UPDATE_URL = "https://api.github.com/repos/lukeivers/stratum/releases/latest"
+UPGRADE_COMMAND = "pip install -U git+https://github.com/lukeivers/stratum.git"
 UPDATE_CACHE_FILENAME = "update_check.json"
 UPDATE_CACHE_TTL_S = 24 * 60 * 60
 UPDATE_CACHE_MAX_BYTES = 16 * 1024
@@ -33,7 +33,7 @@ class _BlockRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def is_update_check_disabled(*, offline: bool = False) -> bool:
-    """Return True when offline mode or `STRATUM_NO_UPDATE_CHECK` disables PyPI checks."""
+    """Return True when offline mode or `STRATUM_NO_UPDATE_CHECK` disables release checks."""
     if offline:
         return True
     raw = (os.environ.get("STRATUM_NO_UPDATE_CHECK") or "").strip().lower()
@@ -41,7 +41,7 @@ def is_update_check_disabled(*, offline: bool = False) -> bool:
 
 
 def parse_stable_version(raw: str) -> tuple[int, int, int] | None:
-    """Parse strict `X.Y.Z` release versions (ignoring pre-releases like a/b/rc/dev)."""
+    """Parse strict `X.Y.Z` (optional leading `v`) release versions, ignoring pre-releases."""
     m = _STABLE_SEMVER_RE.match((raw or "").strip())
     if not m:
         return None
@@ -131,31 +131,38 @@ def _write_cached_latest(config_dir: Path | str | None, latest_version: str, *, 
         logger.debug("Ignoring update cache write error: %s", exc)
 
 
-def _fetch_latest_pypi_version(current_version: str) -> str | None:
+def _fetch_latest_release_version(current_version: str) -> str | None:
     req = urllib.request.Request(
-        PYPI_UPDATE_URL,
+        RELEASE_UPDATE_URL,
         method="GET",
-        headers={"Accept": "application/json", "User-Agent": f"stratum/{current_version or '1.0.0'}"},
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"stratum-harness/{current_version or '1.0.0'}",
+        },
     )
     opener = urllib.request.build_opener(_BlockRedirects())
     try:
         with opener.open(req, timeout=UPDATE_TIMEOUT_S) as resp:
             raw = resp.read(UPDATE_MAX_BYTES + 1)
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
-        logger.debug("PyPI update check skipped/failed silently: %s", exc)
+        logger.debug("Release update check skipped/failed silently: %s", exc)
         return None
     if not raw or len(raw) > UPDATE_MAX_BYTES:
         return None
     try:
         data = json.loads(raw.decode("utf-8", errors="replace"))
     except json.JSONDecodeError as exc:
-        logger.debug("Invalid PyPI JSON payload: %s", exc)
+        logger.debug("Invalid release JSON payload: %s", exc)
         return None
-    info = data.get("info") if isinstance(data, dict) else None
-    if not isinstance(info, dict):
+    if not isinstance(data, dict):
         return None
-    latest = str(info.get("version") or "").strip()
-    return latest if parse_stable_version(latest) is not None else None
+    if data.get("draft") or data.get("prerelease"):
+        return None
+    raw_tag = str(data.get("tag_name") or "").strip()
+    parsed = parse_stable_version(raw_tag)
+    if parsed is None:
+        return None
+    return f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
 
 
 def check_for_update(
@@ -166,14 +173,14 @@ def check_for_update(
     now: float | None = None,
     fetcher: Callable[[str], str | None] | None = None,
 ) -> dict[str, str] | None:
-    """Return update metadata dict iff a strictly newer stable `stratum-ai` release exists on PyPI."""
+    """Return update metadata dict iff a strictly newer stable Stratum GitHub Release exists."""
     if is_update_check_disabled(offline=offline):
         return None
     hit, cached_latest = _read_cached_latest(config_dir, now=now)
     if hit:
         latest = cached_latest
     else:
-        fn = fetcher if fetcher is not None else _fetch_latest_pypi_version
+        fn = fetcher if fetcher is not None else _fetch_latest_release_version
         fetched = fn(current_version)
         if fetched is None:
             return None
@@ -184,5 +191,5 @@ def check_for_update(
     return {
         "current_version": current_version,
         "latest_version": latest,
-        "upgrade_command": "pip install -U stratum-ai",
+        "upgrade_command": UPGRADE_COMMAND,
     }

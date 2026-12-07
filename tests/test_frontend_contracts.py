@@ -312,7 +312,7 @@ def test_stratum_rename_and_0hz_update_check_frontend_contracts() -> None:
     assert 'meta[name="stratum-session-token"]' in js
     assert "X-Stratum-Session-Token" in js
     assert "update_available" in js
-    assert "pip install -U stratum-ai" in js
+    assert "pip install -U git+https://github.com/lukeivers/stratum.git" in js
 
     for label, text in (("index.html", html), ("styles.css", css), ("manifest.webmanifest", manifest), ("web/js/*.js", js)):
         assert not re.search(r"stack[_ -]?harness", text, re.IGNORECASE), f"Stale Stack Harness branding in {label}"

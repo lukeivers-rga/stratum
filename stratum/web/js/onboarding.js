@@ -136,7 +136,7 @@ export function renderConnectionSummary() {
   const provText = formatSafeToken(info.provider_label) + (info.model ? " (" + formatSafeToken(info.model) + ")" : "");
   const upd = state.serverState && state.serverState.update_available;
   const updText = upd && upd.latest_version
-    ? " | Update available: v" + formatSafeToken(upd.latest_version) + " (" + formatSafeToken(upd.upgrade_command || "pip install -U stratum-ai") + ")"
+    ? " | Update available: v" + formatSafeToken(upd.latest_version) + " (" + formatSafeToken(upd.upgrade_command || "pip install -U git+https://github.com/lukeivers/stratum.git") + ")"
     : "";
   dom.prefConnectionSummary.textContent = provText + " | " + formatSafeToken(sourceText) + " | $" + info.global_cap_usd.toFixed(2) + " cap" + updText;
 }

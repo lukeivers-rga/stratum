@@ -1,14 +1,22 @@
 # Changelog
 
-All notable changes to Stratum (`stratum-ai`, formerly `stack-harness`) are documented in this file.
+All notable changes to Stratum (`stratum-harness`, formerly `stack-harness`) are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-07 (First Public Apache-2.0 Open-Source Release)
+
 ### Added
+- **Public Open-Source Packaging & Governance (`LICENSE`, `NOTICE`, `CODE_OF_CONDUCT.md`, `.github/`, `stratum/update_check.py`, `pyproject.toml`):**
+  - Renamed Python distribution to `stratum-harness` to avoid PyPI namespace collision and switched opt-out 24h update checking to GitHub Releases API (`https://api.github.com/repos/lukeivers/stratum/releases/latest`, ignoring drafts/prereleases, 0 redirects, 0 telemetry).
+  - Restored exact verbatim Apache-2.0 license text, added Apache `NOTICE`, Contributor Covenant v2.1 `CODE_OF_CONDUCT.md`, GitHub issue/PR templates, `.github/dependabot.yml`, and dynamic version verification in `.github/workflows/ci.yml`.
+- **Measured-Usage Fold Physics, Inter-Turn KV Warmth, Breaker Hardening & Claude 5 Support (`stratum/fold_physics.py`, `phase_folding.py`, `permanent_thread.py`, `provider_anthropic.py`, `providers.py`, `budget.py`, `contracts.py`, `tests/test_fold_physics_review_fixes.py`):**
+  - Grounded context-window pressure and KV-cache breakeven calculations in real measured provider input/cached token usage and inter-turn KV cache warmth rather than pure char heuristics.
+  - Added Claude 5 pricing, context window, and Anthropic adapter support plus hardened `ProgressCircuitBreaker` edge cases.
 - **Day-1 Clean Release Pass (`stratum/fs_atomic.py`, `budget.py`, `folding.py`, `tests/test_release_readiness.py`, `tests/test_day1_clean_release.py`):**
-  - **Zero Required Third-Party Dependencies (`pyproject.toml`, `stratum/engine.py`):** Moved `google-genai >= 3.5.0` from core `dependencies` to `[project.optional-dependencies] gemini` (`dependencies = []`). Pure-stdlib providers (Anthropic, OpenAI, OpenRouter, Ollama, LM Studio) run with zero external packages; selecting Gemini without the extra raises a clear `pip install "stratum-ai[gemini]"` error.
+  - **Zero Required Third-Party Dependencies (`pyproject.toml`, `stratum/engine.py`):** Moved `google-genai >= 3.5.0` from core `dependencies` to `[project.optional-dependencies] gemini` (`dependencies = []`). Pure-stdlib providers (Anthropic, OpenAI, OpenRouter, Ollama, LM Studio) run with zero external packages; selecting Gemini without the extra raises a clear `pip install "stratum-harness[gemini]"` error.
   - **Dynamic Per-Call `max_output_tokens` USD Clamping & 85% Budget Wrap-Up (`stratum/budget.py`, `folding.py`, `permanent_thread.py`, `providers.py`, `provider_anthropic.py`, `streams.js`, `timeline.js`):** Clamps paid per-call `max_output_tokens` dynamically to remaining run/global USD headroom (signature-safe for mock/custom backends), injects one `[Budget notice: ...]` wrap-up nudge + `budget_warning` SSE event at `>= 85%` spend, and catches mid-loop `BudgetExceededError` after `>= 1` hop so partial deliverables and metrics persist cleanly (`halt_reason="budget_exceeded"`, `truncated=True`, honest gate `passed=False`).
   - **L0 Atomic IO & Structural AST Ratchets (`stratum/fs_atomic.py`, `gates.py`, `tests/_http_helpers.py`):** Centralized `0o600` atomic writes and dynamic config/state directory resolution in `fs_atomic.py` (enforced via `raw_os_replace` AST gate), promoted cross-module private calls to public APIs (enforced via `cross_object_private_access` AST gate), extracted shared `tests/_http_helpers.py`, and added deterministic `tests/test_release_readiness.py`.
 
@@ -32,7 +40,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Auto-allowed `python3 -c "..."` alongside `python3 script.py` strictly when all 4 offline kernel-sandbox locks hold (`allow_sandboxed_python`, `project_trusted`, `disable_web_search`, real `os_seatbelt`/`os_bwrap`, no shell operators, no outside-workspace path args, Tier-3 hard-floor intact), skipped inline `-c` code strings during outside-workspace path scanning only before `-m`/`--`/first positional script path, and separated `APPROVAL_TIMED_OUT:` (`timed_out=True`, `approval_timed_out` audit) from explicit `APPROVAL_DENIED_BY_USER:`.
   - Stopped auto-seeding default `editorial-studio` taste rules into unconfigured workspaces (`TasteProfile(name="none")`, `enabled: False`, `zone_a_block: ""` across `/api/state`, `GET /api/taste`, `POST /api/taste`, and `compile_active_stack`; deleted dead `_default_taste_profile()`).
 
-## [1.0.0] - 2026-11-27 (Stratum v1.0 OSS Release: Full Rename, Multimodal Intake, Counterweights, Real-Physics & Ideal Memory)
+## [1.0.0-rc.1] - 2026-11-27 (Stratum Rename, Multimodal Intake, Counterweights, Real-Physics & Ideal Memory)
 
 ### Added
 - **Opt-Out Zero-Telemetry PyPI Update Check (`stratum/update_check.py`, `stratum/web/js/onboarding.js`, `tests/test_stratum_rename_and_update_check.py`):**
@@ -158,3 +166,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - Stage 3 Composable Topics (`Combine Topics`, conflict guard, `Split from here`, `Second opinion...` unanchored lenses, `Remember as rule`), opt-in 4-stage Relay pipeline, and `Cmd+K` palette.
 - Stage 2.7 Super-Threads, Stage 2.5 editable 2-Layer Core Identity Stack & Personas, Stage 2 non-blocking parallel turns, MCP 2026-07-28 client/server, Skills system, and Working Preferences profile.
+
+[Unreleased]: https://github.com/lukeivers/stratum/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/lukeivers/stratum/releases/tag/v1.0.0
