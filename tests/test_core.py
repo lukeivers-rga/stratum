@@ -120,11 +120,13 @@ def test_verified_pricing_and_cost_calculation() -> None:
     assert engine.calculate_cost_usd(u, "gemini-3.5-flash-lite") == pytest.approx(0.567, rel=1e-6)
 
 
-def test_api_key_loader_env_and_keychain_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_api_key_loader_env_and_keychain_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRATUM_CONFIG_DIR", str(tmp_path / "empty_cfg"))
     monkeypatch.setenv("GEMINI_API_KEY", "test-env-secret-value")
     assert secrets.load_api_key() == "test-env-secret-value"
 
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(secrets.sys, "platform", "darwin")
     fake_proc = mock.Mock(returncode=0, stdout="test-keychain-secret\n")
     with mock.patch("subprocess.run", return_value=fake_proc):
         assert secrets.load_api_key() == "test-keychain-secret"
